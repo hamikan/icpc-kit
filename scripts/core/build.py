@@ -8,11 +8,12 @@ import subprocess
 import sys
 from dataclasses import dataclass
 from pathlib import Path
-from typing import List, Sequence
+from typing import List, Optional, Sequence
 
 
 SOLUTION_FLAGS = ["-std=gnu++20", "-O2", "-Wall", "-Wextra", "-Wshadow", "-DLOCAL"]
 HELPER_FLAGS = ["-std=gnu++20", "-O2"]
+CHECKER_C_FLAGS = ["-O2"]
 # macOS はスタックが 8MB しかなく、本番なら通る深い再帰でも落ちるため 512MB に広げる。
 # Linux では bin/ のコマンドが ulimit -s unlimited で同じことをする。
 MAC_STACK_FLAGS = ["-Wl,-stack_size,0x20000000"]
@@ -31,6 +32,13 @@ def compiler_command() -> List[str]:
     return ["g++"]
 
 
+def c_compiler_command() -> List[str]:
+    cc = os.environ.get("CC")
+    if cc:
+        return shlex.split(cc)
+    return ["cc"]
+
+
 def stack_flags() -> List[str]:
     return list(MAC_STACK_FLAGS) if sys.platform == "darwin" else []
 
@@ -43,8 +51,13 @@ def solution_flags(root: Path) -> List[str]:
     return flags
 
 
-def compile_cpp(source: Path, output: Path, flags: Sequence[str]) -> CompileResult:
-    command = [*compiler_command(), *flags, str(source), "-o", str(output)]
+def compile_cpp(
+    source: Path,
+    output: Path,
+    flags: Sequence[str],
+    compiler: Optional[List[str]] = None,
+) -> CompileResult:
+    command = [*(compiler or compiler_command()), *flags, str(source), "-o", str(output)]
     try:
         result = subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     except FileNotFoundError:

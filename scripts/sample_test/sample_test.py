@@ -22,8 +22,13 @@ EXACT_SPEC = ProblemSpec(
     judge="exact",
     time_limit=DEFAULT_TIME_LIMIT,
     eps=0.0,
+    error="either",
     program=None,
     ac_exit_code=0,
+    checker_args=(),
+    checker_stdin=False,
+    cases="",
+    inputs="*.in",
 )
 
 

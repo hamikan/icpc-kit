@@ -573,7 +573,9 @@ class PresetTests(unittest.TestCase):
 
         self.assertEqual(list(preset.problems), ["A", "B", "C"])
         self.assertEqual(preset.minutes, 300)
-        self.assertEqual(preset.zip_name, "demo.zip")
+        self.assertEqual(preset.archive, "")
+        self.assertEqual(preset.problems["A"].cases, "A")
+        self.assertEqual(preset.problems["A"].inputs, "*.in")
         self.assertEqual(preset.problems["A"].judge, "exact")
         self.assertEqual(preset.problems["A"].time_limit, 3.0)
         self.assertEqual(preset.problems["B"].judge, "float")
@@ -612,6 +614,15 @@ class CompareTests(unittest.TestCase):
     def test_exact_ignores_whitespace_layout(self) -> None:
         self.assertTrue(kit_judge.same_exact(b"1 2\n3\n", b"1\n2 3"))
         self.assertFalse(kit_judge.same_exact(b"1 2\n", b"1 3\n"))
+
+    def test_float_error_modes(self) -> None:
+        # 期待値 1000 に対して 0.05 ずれた出力：相対誤差 5e-5、絶対誤差 0.05
+        self.assertTrue(kit_judge.same_float(b"1000.05", b"1000", 1e-4, "relative"))
+        self.assertFalse(kit_judge.same_float(b"1000.05", b"1000", 1e-4, "absolute"))
+        self.assertTrue(kit_judge.same_float(b"1000.05", b"1000", 1e-4, "either"))
+        # 期待値 0.001 に対して 0.00005 ずれた出力：絶対誤差 5e-5、相対誤差 0.05
+        self.assertTrue(kit_judge.same_float(b"0.00105", b"0.001", 1e-4, "absolute"))
+        self.assertFalse(kit_judge.same_float(b"0.00105", b"0.001", 1e-4, "relative"))
 
     def test_float_accepts_absolute_or_relative_error(self) -> None:
         self.assertTrue(kit_judge.same_float(b"0.3333333\n", b"0.3333333333\n", 1e-6))
@@ -697,6 +708,18 @@ int main(int argc, char** argv) {
 """
 )
 
+C_DOMJUDGE_CHECKER = """
+#include <stdio.h>
+int main(int argc, char** argv) {
+    if (argc < 4) return 2;
+    FILE* in = fopen(argv[1], "r");
+    long long n, x;
+    if (fscanf(in, "%lld", &n) != 1) return 2;
+    if (scanf("%lld", &x) != 1) return 43;
+    return x == n * 2 ? 42 : 43;
+}
+""".strip() + "\n"
+
 DEEP_RECURSION_SOLUTION = cpp(
     """
 #include <iostream>
@@ -761,11 +784,12 @@ class KitFlowTests(unittest.TestCase):
             "title = Demo Contest\n"
             "directory = Contest/demo\n"
             "minutes = 60\n"
-            "zip = demo.zip\n"
-            "zip_root = judgedata\n"
+            "archive = demo.zip\n"
             "url = https://example.com/demo.zip\n"
             f"sha256 = {digest}\n"
             "problems = A B C D\n"
+            "[default]\n"
+            "cases = judgedata/{problem}\n"
             "[B]\n"
             "judge = float\n"
             "[C]\n"
@@ -944,7 +968,7 @@ class KitFlowTests(unittest.TestCase):
         result = self.run_kit("start", "demo")
 
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn("A: 設定では「通常」ですが", result.stderr)
+        self.assertIn("output_checker.cc が入っていますが、設定ではどの問題にも使われていません", result.stderr)
 
     def test_start_rejects_zip_with_different_checksum(self) -> None:
         self.write_preset(sha256="0" * 64)
@@ -952,7 +976,7 @@ class KitFlowTests(unittest.TestCase):
         result = self.run_kit("start", "demo")
 
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn("sha256", result.stderr)
+        self.assertIn("中身が公式のファイルと違います", result.stderr)
 
     def test_missing_zip_shows_download_url(self) -> None:
         (self.root / "data" / "demo.zip").unlink()
@@ -960,8 +984,101 @@ class KitFlowTests(unittest.TestCase):
         result = self.run_kit("start", "demo")
 
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn("data/demo.zip がありません", result.stderr)
+        self.assertIn("data/ に Demo Contest のジャッジデータがありません", result.stderr)
         self.assertIn("https://example.com/demo.zip", result.stderr)
+
+    def test_archive_is_found_by_content_regardless_of_name(self) -> None:
+        (self.root / "data" / "demo.zip").rename(self.root / "data" / "judgedata.zip")
+
+        self.start_contest()
+        listing = self.run_kit("start")
+
+        self.assertTrue((self.workspace / "A" / "main.cpp").is_file())
+        self.assertIn("○  demo", listing.stdout)
+
+    def test_tar_gz_with_flat_layout_and_domjudge_style_c_checker(self) -> None:
+        import io
+        import tarfile
+
+        files = {
+            "data/A1": "1 2\n",
+            "data/A1.ans": "3\n",
+            "data/A2": "4 4\n",
+            "data/A2.ans": "8\n",
+            "data/B1": "21\n",
+            "data/B1.ans": "42\n",
+            "data/check.c": C_DOMJUDGE_CHECKER,
+        }
+        path = self.root / "data" / "flat.tar.gz"
+        with tarfile.open(path, "w:gz") as archive:
+            for name, body in files.items():
+                data = body.encode()
+                info = tarfile.TarInfo(name)
+                info.size = len(data)
+                archive.addfile(info, io.BytesIO(data))
+        (self.root / "contests" / "flat.ini").write_text(
+            "[contest]\n"
+            "title = Flat Contest\n"
+            "directory = Contest/flat\n"
+            "minutes = 60\n"
+            f"sha256 = {kit_check_sha256(path)}\n"
+            "problems = A B\n"
+            "[default]\n"
+            "cases = data\n"
+            "inputs = {problem}[0-9]*\n"
+            "[B]\n"
+            "judge = checker\n"
+            "checker = check.c\n"
+            "checker_args = {in} {ans} {feedback}\n"
+            "checker_stdin = out\n"
+            "ac_exit_code = 42\n",
+            encoding="utf-8",
+        )
+        started = self.run_kit("start", "flat")
+        self.assertEqual(started.returncode, 0, started.stdout + started.stderr)
+        workspace = self.root / "Contest" / "flat"
+        (workspace / "A" / "main.cpp").write_text(SUM_SOLUTION, encoding="utf-8")
+        (workspace / "B" / "main.cpp").write_text(
+            cpp("#include <iostream>\nint main(){ long long n; std::cin >> n; std::cout << n * 2 << std::endl; }"),
+            encoding="utf-8",
+        )
+        sum_ok = self.run_kit("st", cwd=workspace / "A")
+        checker_ok = self.run_kit("st", cwd=workspace / "B")
+        (workspace / "B" / "main.cpp").write_text(
+            cpp("#include <iostream>\nint main(){ long long n; std::cin >> n; std::cout << n << std::endl; }"),
+            encoding="utf-8",
+        )
+        checker_ng = self.run_kit("st", cwd=workspace / "B")
+
+        self.assertIn("A: AC", sum_ok.stdout, sum_ok.stdout + sum_ok.stderr)
+        self.assertIn("B: AC", checker_ok.stdout, checker_ok.stdout + checker_ok.stderr)
+        self.assertIn("B: WA", checker_ng.stdout)
+
+    def test_nested_problem_zips_are_extracted(self) -> None:
+        inner = io.BytesIO()
+        with zipfile.ZipFile(inner, "w") as archive:
+            archive.writestr("1.in", "1 2\n")
+            archive.writestr("1.out", "3\n")
+        path = self.root / "data" / "nested.zip"
+        with zipfile.ZipFile(path, "w") as archive:
+            archive.writestr("pack/A.zip", inner.getvalue())
+        (self.root / "contests" / "nested.ini").write_text(
+            "[contest]\n"
+            "directory = Contest/nested\n"
+            f"sha256 = {kit_check_sha256(path)}\n"
+            "problems = A\n"
+            "[default]\n"
+            "cases = pack/{problem}\n",
+            encoding="utf-8",
+        )
+        started = self.run_kit("start", "nested")
+        self.assertEqual(started.returncode, 0, started.stdout + started.stderr)
+        problem_dir = self.root / "Contest" / "nested" / "A"
+        (problem_dir / "main.cpp").write_text(SUM_SOLUTION, encoding="utf-8")
+
+        result = self.run_kit("st", cwd=problem_dir)
+
+        self.assertIn("A: AC", result.stdout, result.stdout + result.stderr)
 
 
 def kit_check_sha256(path: Path) -> str:

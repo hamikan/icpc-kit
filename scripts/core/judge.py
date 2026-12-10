@@ -5,8 +5,9 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Callable, List, Optional, Tuple
+from typing import Callable, List, Optional
 
+from .data import answer_for, input_files
 from .preset import ProblemSpec
 from .run import run_checker, run_interactive, run_with_retry
 
@@ -40,7 +41,7 @@ def same_exact(output: bytes, expected: bytes) -> bool:
     return output.split() == expected.split()
 
 
-def same_float(output: bytes, expected: bytes, eps: float) -> bool:
+def same_float(output: bytes, expected: bytes, eps: float, error: str = "either") -> bool:
     got, want = output.split(), expected.split()
     if len(got) != len(want):
         return False
@@ -54,7 +55,13 @@ def same_float(output: bytes, expected: bytes, eps: float) -> bool:
         if not math.isfinite(fx):
             return False
         diff = abs(fx - fy)
-        if diff <= eps or diff <= eps * abs(fy):
+        absolute_ok = diff <= eps
+        relative_ok = diff <= eps * abs(fy)
+        if error == "absolute" and absolute_ok:
+            continue
+        if error == "relative" and relative_ok:
+            continue
+        if error == "either" and (absolute_ok or relative_ok):
             continue
         return False
     return True
@@ -83,12 +90,20 @@ def judge_case(
 
     if spec.judge == "checker":
         assert helper is not None
-        ok, message = run_checker(helper, case.input_path, run.output, case.answer_path, spec.ac_exit_code)
+        ok, message = run_checker(
+            helper,
+            case.input_path,
+            run.output,
+            case.answer_path,
+            spec.ac_exit_code,
+            spec.checker_args,
+            spec.checker_stdin,
+        )
         return CaseResult(case, "AC" if ok else "WA", run.elapsed, "" if ok else message, run.output)
 
     expected = case.answer_path.read_bytes()
     if spec.judge == "float":
-        ok = same_float(run.output, expected, spec.eps)
+        ok = same_float(run.output, expected, spec.eps, spec.error)
     else:
         ok = same_exact(run.output, expected)
     return CaseResult(case, "AC" if ok else "WA", run.elapsed, "", run.output)
@@ -114,12 +129,11 @@ def judge_all(
     return JudgeResult("AC", None, len(cases), len(cases), max_elapsed)
 
 
-def collect_cases(directory: Path, input_suffix: str = ".in", answer_suffixes: Tuple[str, ...] = (".ans", ".out")) -> List[Case]:
+def collect_cases(directory: Path, pattern: str = "*.in") -> List[Case]:
     cases: List[Case] = []
-    for input_path in sorted(directory.glob(f"*{input_suffix}")):
-        for suffix in answer_suffixes:
-            answer = input_path.with_suffix(suffix)
-            if answer.is_file():
-                cases.append(Case(input_path.stem, input_path, answer))
-                break
+    for input_path in input_files(directory, pattern):
+        answer = answer_for(input_path)
+        if answer is not None:
+            name = input_path.stem if input_path.suffix == ".in" else input_path.name
+            cases.append(Case(name, input_path, answer))
     return cases

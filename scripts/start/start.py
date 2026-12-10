@@ -12,8 +12,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from core.common import KitError, fmt_clock, kit_root, now, pad  # noqa: E402
 from core.contest import Record, archive_workspace, load_record, record_path, save_record, totals  # noqa: E402
-from core.data import build_helpers, prepare_data, validate_data  # noqa: E402
-from core.preset import JUDGE_LABELS, Preset, available_presets, load_preset  # noqa: E402
+from core.data import build_helpers, find_archive, prepare_data, validate_data  # noqa: E402
+from core.preset import Preset, available_presets, describe_judge, load_preset  # noqa: E402
 
 
 def resolve_template(root: Path, template_id: str) -> Path:
@@ -75,10 +75,29 @@ def create_workspace(root: Path, preset: Preset, workspace: Path, template: Path
 
 def describe(preset: Preset) -> None:
     for problem, spec in preset.problems.items():
-        label = "" if spec.judge == "exact" else JUDGE_LABELS[spec.judge]
-        if spec.judge == "float":
-            label += f"（誤差 {spec.eps:g}）".replace("e-0", "e-")
-        print(f"  {problem}  {pad(f'{spec.time_limit:g}秒', 5)}{pad(label, 20)}{spec.title}".rstrip())
+        label = describe_judge(spec)
+        print(f"  {problem}  {pad(f'{spec.time_limit:g}秒', 6)}{pad(label, 26)}{spec.title}".rstrip())
+    if preset.note:
+        print(f"  ※ {preset.note}")
+
+
+def list_contests(root: Path) -> None:
+    names = available_presets(root)
+    if not names:
+        print("contests/ に設定がありません。")
+        return
+    print("使える大会（○ = data/ にジャッジデータあり）:")
+    for name in names:
+        try:
+            preset = load_preset(root, name)
+        except KitError as error:
+            print(f"  ×  {name}  （設定に誤りがあります: {error}）")
+            continue
+        mark = "○" if find_archive(root, preset) is not None else "-"
+        print(f"  {mark}  {pad(name, 16)}{preset.title}")
+    print()
+    print("始めるには: start <大会名>")
+    print("ジャッジデータは、公式サイトからダウンロードした zip / tar.gz を名前を変えずに data/ に入れるだけです。")
 
 
 def start(name: str, template_id: str, assume_yes: bool) -> int:
@@ -96,7 +115,7 @@ def start(name: str, template_id: str, assume_yes: bool) -> int:
     prepare_data(root, preset)
     errors = validate_data(root, preset)
     if errors:
-        lines = [f"contests/{name}.ini と zip の中身が合いません。作業フォルダは作っていません。"]
+        lines = [f"contests/{name}.ini とジャッジデータの中身が合いません。作業フォルダは作っていません。"]
         lines += [f"  - {error}" for error in errors]
         raise KitError("\n".join(lines))
     build_helpers(root, preset)
@@ -126,9 +145,7 @@ def main(argv) -> int:
     args = parser.parse_args(argv)
 
     if args.contest is None:
-        names = available_presets(kit_root())
-        print("usage: start <大会名>")
-        print("使える大会: " + ("、".join(names) if names else "（contests/ に設定がありません）"))
+        list_contests(kit_root())
         return 1
     try:
         return start(args.contest, args.template, args.yes)

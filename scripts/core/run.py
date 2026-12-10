@@ -9,7 +9,7 @@ import tempfile
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Optional
+from typing import Optional, Sequence
 
 
 # TLE だったときは負荷のゆらぎを疑って、この回数まで実行し直す。
@@ -149,20 +149,30 @@ def run_checker(
     output: bytes,
     answer_path: Path,
     ac_exit_code: int,
+    args: Sequence[str] = ("{in}", "{out}", "{ans}"),
+    output_to_stdin: bool = False,
 ) -> "tuple[bool, str]":
-    """testlib 形式: checker <入力> <解答の出力> <想定解>。"""
-    with tempfile.NamedTemporaryFile(suffix=".out", delete=False) as handle:
-        handle.write(output)
-        output_path = Path(handle.name)
-    try:
-        result = subprocess.run(
-            [str(checker), str(input_path), str(output_path), str(answer_path)],
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-        )
-    finally:
-        output_path.unlink()
-    message = (result.stdout + result.stderr).decode("utf-8", errors="replace").strip()
+    """判定プログラムを呼ぶ。引数の並びと、出力を標準入力で渡すかどうかは大会ごとに違うので設定で決める。
+
+    testlib 形式      : checker {in} {out} {ans}                 （AC は 0）
+    DOMjudge 形式     : checker {in} {ans} {feedback} < 出力      （AC は 42）
+    """
+    with tempfile.TemporaryDirectory() as feedback:
+        output_path = Path(feedback) / "program.out"
+        output_path.write_bytes(output)
+        values = {"{in}": str(input_path), "{out}": str(output_path), "{ans}": str(answer_path), "{feedback}": feedback}
+        command = [str(checker), *(values[token] for token in args)]
+        with output_path.open("rb") as stdin:
+            result = subprocess.run(
+                command,
+                stdin=stdin if output_to_stdin else subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+            )
+        message = (result.stdout + result.stderr).decode("utf-8", errors="replace").strip()
+        judge_message = Path(feedback) / "judgemessage.txt"
+        if judge_message.is_file():
+            message = (message + "\n" + judge_message.read_text(errors="replace")).strip()
     return result.returncode == ac_exit_code, message
 
 

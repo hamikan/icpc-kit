@@ -35,8 +35,9 @@ def show_text(label: str, data: bytes, limit: int = 2000) -> None:
 
 
 def run_single_case(context: ProblemContext, case_name: str, timeout: float) -> int:
-    cases = collect_cases(context.data_dir)
-    wanted = [case for case in cases if case.name == case_name or case.name == case_name.zfill(3)]
+    cases = collect_cases(context.data_dir, context.spec.inputs)
+    names = {case_name, case_name.zfill(3), f"{context.problem}{case_name}"}
+    wanted = [case for case in cases if case.name in names]
     if not wanted:
         raise KitError(f"{context.problem} にケース {case_name} はありません")
     case = wanted[0]
@@ -73,7 +74,7 @@ def secret_test(case_name: str, timeout_override: float) -> int:
     if case_name:
         return run_single_case(context, case_name, timeout)
 
-    cases = collect_cases(context.data_dir)
+    cases = collect_cases(context.data_dir, spec.inputs)
     if not cases:
         raise KitError(f"{problem} のテストデータが見つかりません（start をやり直してください）")
     result = judge_all(spec, context.problem_dir / "a.out", cases, context.helper, timeout, progress)
