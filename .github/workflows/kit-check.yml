@@ -6,14 +6,19 @@ on:
 
 jobs:
   kit-check:
-    runs-on: macos-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        # 本番（アジア地区）は Ubuntu 24.04 なので、macOS と両方で確かめる
+        os: [macos-latest, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
 
     steps:
       - name: Checkout
         uses: actions/checkout@v4
 
       - name: Check shell scripts
-        run: bash -n init.sh bin/check bin/nw bin/rt bin/ace bin/lib bin/st
+        run: bash -n init.sh bin/check bin/start bin/t bin/st bin/rt bin/ct bin/ace
 
       - name: Run kit checks
         run: env PYTHONDONTWRITEBYTECODE=1 python3 scripts/kit_check/kit_check.py

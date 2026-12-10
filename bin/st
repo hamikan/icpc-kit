@@ -7,4 +7,7 @@ else
   ROOT="$(CDPATH= cd -P "$(dirname "$0")/.." && pwd)"
 fi
 
-python3 "$ROOT/scripts/secret_test/secret_test.py" "$@"
+# 本番の環境に合わせてスタックを広げる（Linux 用。macOS ではコンパイル時に広げる）
+ulimit -s unlimited 2>/dev/null || true
+
+exec python3 -u "$ROOT/scripts/secret_test/secret_test.py" "$@"

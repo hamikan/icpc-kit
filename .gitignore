@@ -4,8 +4,11 @@ submit.cpp
 combined.cpp
 *.dSYM/
 __pycache__/
-.st/
-ICPC/
-work*/**/randomTest/.rt/
 .vscode/
-my-library/**/test/
+**/randomTest/.rt/
+
+# 大会のデータと作業フォルダは Git で管理しない（配布データの再配布になるため）
+data/
+Asia/
+Domestic/
+archive/

@@ -3,16 +3,25 @@ from __future__ import annotations
 import contextlib
 import importlib.util
 import io
+import json
 import os
 import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
+import zipfile
+from datetime import datetime, timedelta
 from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "scripts"))
+
+from core import contest as kit_contest  # noqa: E402
+from core import judge as kit_judge  # noqa: E402
+from core import preset as kit_preset  # noqa: E402
+from core.common import KitError  # noqa: E402
 
 
 def load_random_test_module():
@@ -27,31 +36,6 @@ def load_random_test_module():
     spec.loader.exec_module(module)
     return module
 
-
-def load_library_insert_module():
-    spec = importlib.util.spec_from_file_location(
-        "library_insert",
-        ROOT / "scripts" / "library_insert" / "library_insert.py",
-    )
-    assert spec is not None
-    assert spec.loader is not None
-    module = importlib.util.module_from_spec(spec)
-    sys.modules[spec.name] = module
-    spec.loader.exec_module(module)
-    return module
-
-
-def load_secret_test_module():
-    spec = importlib.util.spec_from_file_location(
-        "secret_test",
-        ROOT / "scripts" / "secret_test" / "secret_test.py",
-    )
-    assert spec is not None
-    assert spec.loader is not None
-    module = importlib.util.module_from_spec(spec)
-    sys.modules[spec.name] = module
-    spec.loader.exec_module(module)
-    return module
 
 
 class SampleSlotTests(unittest.TestCase):
@@ -488,7 +472,7 @@ class CheckCommandTests(unittest.TestCase):
         (self.root / "bin").mkdir()
         shutil.copy2(ROOT / "bin" / "check", self.root / "bin" / "check")
 
-        for command in ["python3", "g++", "oj", "nw", "rt", "ace", "lib", "st"]:
+        for command in ["python3", "g++", "start", "t", "st", "rt", "ct", "ace"]:
             path = self.fake_bin / command
             path.write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
             path.chmod(0o755)
@@ -514,9 +498,9 @@ class CheckCommandTests(unittest.TestCase):
         )
 
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("OK   nw", result.stdout)
-        self.assertIn("OK   lib", result.stdout)
+        self.assertIn("OK   start", result.stdout)
         self.assertIn("OK   st", result.stdout)
+        self.assertIn("OK   ct", result.stdout)
         self.assertIn("[INFO] compiler feature checks", result.stdout)
         self.assertNotIn("template/", result.stdout)
 
@@ -538,499 +522,452 @@ class RtCommandTests(unittest.TestCase):
         self.assertIn("number of tests to run", result.stdout)
 
 
-class SecretTestUnitTests(unittest.TestCase):
-    def setUp(self) -> None:
-        self.secret_test = load_secret_test_module()
-        self.tmp = tempfile.TemporaryDirectory()
-        self.problem_dir = Path(self.tmp.name)
-        self.secret_dir = self.problem_dir / "secret"
-        self.secret_dir.mkdir()
-
-    def tearDown(self) -> None:
-        self.tmp.cleanup()
-
-    def test_pairs_cases_by_extension_name(self) -> None:
-        (self.secret_dir / "sample.in").write_text("1\n", encoding="utf-8")
-        (self.secret_dir / "sample.out").write_text("1\n", encoding="utf-8")
-        (self.secret_dir / ".DS_Store").write_text("ignored\n", encoding="utf-8")
-
-        pairs = self.secret_test.collect_case_pairs(self.secret_dir, "in", "out")
-
-        self.assertEqual(len(pairs), 1)
-        self.assertEqual(pairs[0].name, "sample")
-
-    def test_pairs_cases_with_missing_input_extension(self) -> None:
-        (self.secret_dir / "sample").write_text("1\n", encoding="utf-8")
-        (self.secret_dir / "sample.out").write_text("1\n", encoding="utf-8")
-
-        pairs = self.secret_test.collect_case_pairs(self.secret_dir, "_", "out")
-
-        self.assertEqual(len(pairs), 1)
-        self.assertEqual(pairs[0].input_path.name, "sample")
-        self.assertEqual(pairs[0].expected_path.name, "sample.out")
-
-    def test_rejects_dot_prefixed_extension(self) -> None:
-        with self.assertRaisesRegex(ValueError, "must not start with"):
-            self.secret_test.normalize_extension(".in")
-
-    def test_rejects_same_extensions(self) -> None:
-        with self.assertRaisesRegex(ValueError, "must be different"):
-            self.secret_test.validate_extensions("in", "in")
-
-    def test_formats_penalty_results(self) -> None:
-        self.assertEqual(self.secret_test.format_verdict("AC", 0, 8, 8), "AC 8 / 8")
-        self.assertEqual(self.secret_test.format_verdict("AC", 2, 14, 14), "AC(2) 14 / 14")
-        self.assertEqual(self.secret_test.format_verdict("WA", 3, 10, 14), "WA(3) 10 / 14")
-
-    def test_run_cases_keeps_running_and_prefers_highest_priority_status(self) -> None:
-        for name in ["ac", "wa", "re", "tle"]:
-            (self.secret_dir / f"{name}.in").write_text(name, encoding="utf-8")
-            (self.secret_dir / f"{name}.out").write_text("ok", encoding="utf-8")
-        pairs = self.secret_test.collect_case_pairs(self.secret_dir, "in", "out")
-        calls: list[str] = []
-        original_run_binary = self.secret_test.run_binary
-
-        def fake_run_binary(problem_dir: Path, input_path: Path, timeout: float):
-            name = input_path.read_text(encoding="utf-8")
-            calls.append(name)
-            if name == "ac":
-                return self.secret_test.RunResult(status="AC", stdout=b"ok\n", returncode=0)
-            if name == "wa":
-                return self.secret_test.RunResult(status="AC", stdout=b"wrong\n", returncode=0)
-            if name == "re":
-                return self.secret_test.RunResult(status="RE", stdout=b"", returncode=1)
-            return self.secret_test.RunResult(status="TLE", stdout=b"", returncode=124)
-
-        self.secret_test.run_binary = fake_run_binary
-        try:
-            result = self.secret_test.run_cases(self.problem_dir, pairs, timeout=2.0)
-        finally:
-            self.secret_test.run_binary = original_run_binary
-
-        self.assertEqual(result, ("TLE", 1, 4))
-        self.assertEqual(calls, ["ac", "ac", "re", "tle", "tle", "wa"])
-
-    def test_tle_is_retried_until_a_later_run_finishes_before_judging(self) -> None:
-        (self.secret_dir / "sample.in").write_text("sample", encoding="utf-8")
-        (self.secret_dir / "sample.out").write_text("ok", encoding="utf-8")
-        pairs = self.secret_test.collect_case_pairs(self.secret_dir, "in", "out")
-        calls: list[str] = []
-        original_run_binary = self.secret_test.run_binary
-
-        def fake_run_binary(problem_dir: Path, input_path: Path, timeout: float):
-            calls.append(input_path.read_text(encoding="utf-8"))
-            if len(calls) == 2:
-                return self.secret_test.RunResult(status="TLE", stdout=b"", returncode=124)
-            return self.secret_test.RunResult(status="AC", stdout=b"ok\n", returncode=0)
-
-        self.secret_test.run_binary = fake_run_binary
-        try:
-            result = self.secret_test.run_cases(self.problem_dir, pairs, timeout=2.0)
-        finally:
-            self.secret_test.run_binary = original_run_binary
-
-        self.assertEqual(result, ("AC", 1, 1))
-        self.assertEqual(calls, ["sample", "sample", "sample"])
-
-    def test_run_binary_reads_stdin_from_input_file(self) -> None:
-        binary = self.problem_dir / "a.out"
-        input_path = self.problem_dir / "input.txt"
-        binary.write_text("#!/bin/sh\ncat\n", encoding="utf-8")
-        binary.chmod(0o755)
-        input_path.write_text("hello\n", encoding="utf-8")
-
-        result = self.secret_test.run_binary(self.problem_dir, input_path, timeout=2.0)
-
-        self.assertEqual(result.status, "AC")
-        self.assertEqual(result.stdout, b"hello\n")
-
-
-class SecretTestCommandTests(unittest.TestCase):
-    def setUp(self) -> None:
-        self.tmp = tempfile.TemporaryDirectory()
-        self.problem_dir = Path(self.tmp.name)
-        self.secret_dir = self.problem_dir / "secret"
-        self.secret_dir.mkdir()
-        self.main_cpp = self.problem_dir / "main.cpp"
-
-    def tearDown(self) -> None:
-        self.tmp.cleanup()
-
-    def run_st(self, *args: str) -> subprocess.CompletedProcess[str]:
-        env = {**os.environ, "ICPC_KIT": str(ROOT), "CXX": os.environ.get("CXX", "g++")}
-        return subprocess.run(
-            [str(ROOT / "bin" / "st"), *args],
-            cwd=self.problem_dir,
-            env=env,
-            text=True,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            check=False,
-        )
-
-    def write_echo_program(self) -> None:
-        self.main_cpp.write_text(
-            "#include <iostream>\n"
-            "using namespace std;\n"
-            "int main(){ long long x; if(cin >> x) cout << x << '\\n'; }\n",
-            encoding="utf-8",
-        )
-
-    def test_secret_test_reports_ac_without_penalty(self) -> None:
-        self.write_echo_program()
-        (self.secret_dir / "one.in").write_text("1\n", encoding="utf-8")
-        (self.secret_dir / "one.out").write_text("1\n", encoding="utf-8")
-        (self.secret_dir / "two.in").write_text("2\n", encoding="utf-8")
-        (self.secret_dir / "two.out").write_text("2\n", encoding="utf-8")
-
-        result = self.run_st("in", "out")
-
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(result.stdout, "AC 2 / 2\n")
-
-    def test_secret_test_runs_all_cases_and_keeps_penalty(self) -> None:
-        self.write_echo_program()
-        (self.secret_dir / "one.in").write_text("1\n", encoding="utf-8")
-        (self.secret_dir / "one.out").write_text("1\n", encoding="utf-8")
-        (self.secret_dir / "two.in").write_text("2\n", encoding="utf-8")
-        (self.secret_dir / "two.out").write_text("wrong\n", encoding="utf-8")
-
-        first = self.run_st("in", "out")
-        (self.secret_dir / "two.out").write_text("2\n", encoding="utf-8")
-        second = self.run_st("in", "out")
-
-        self.assertNotEqual(first.returncode, 0)
-        self.assertEqual(first.stdout, "WA(1) 1 / 2\n")
-        self.assertEqual(second.returncode, 0, second.stderr)
-        self.assertEqual(second.stdout, "AC(1) 2 / 2\n")
-
-    def test_secret_test_supports_missing_input_extension(self) -> None:
-        self.write_echo_program()
-        (self.secret_dir / "one").write_text("1\n", encoding="utf-8")
-        (self.secret_dir / "one.out").write_text("1\n", encoding="utf-8")
-
-        result = self.run_st("_", "out")
-
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(result.stdout, "AC 1 / 1\n")
-
-    def test_compile_error_does_not_increment_penalty(self) -> None:
-        self.main_cpp.write_text("int main( {", encoding="utf-8")
-        (self.secret_dir / "one.in").write_text("1\n", encoding="utf-8")
-        (self.secret_dir / "one.out").write_text("1\n", encoding="utf-8")
-
-        ce = self.run_st("in", "out")
-        self.write_echo_program()
-        ac = self.run_st("in", "out")
-
-        self.assertNotEqual(ce.returncode, 0)
-        self.assertEqual(ce.stdout, "CE\n")
-        self.assertEqual(ac.returncode, 0, ac.stderr)
-        self.assertEqual(ac.stdout, "AC 1 / 1\n")
-
-    def test_reset_clears_penalty(self) -> None:
-        self.write_echo_program()
-        (self.secret_dir / "one.in").write_text("1\n", encoding="utf-8")
-        (self.secret_dir / "one.out").write_text("wrong\n", encoding="utf-8")
-
-        first = self.run_st("in", "out")
-        reset = self.run_st("--reset")
-        (self.secret_dir / "one.out").write_text("1\n", encoding="utf-8")
-        ac = self.run_st("in", "out")
-
-        self.assertEqual(first.stdout, "WA(1) 0 / 1\n")
-        self.assertEqual(reset.returncode, 0, reset.stderr)
-        self.assertEqual(reset.stdout, "penalty reset\n")
-        self.assertEqual(ac.stdout, "AC 1 / 1\n")
-
-
-class LibraryInsertUnitTests(unittest.TestCase):
-    def setUp(self) -> None:
-        self.library_insert = load_library_insert_module()
-
-    def test_duplicate_removal_only_targets_prologue_lines(self) -> None:
-        body = (
-            "using ll = long long;\n"
-            "\n"
-            "template<typename T>\n"
-            "struct Box {};\n"
-        )
-        source = (
-            "using ll = long long;\n"
-            "\n"
-            "template<typename T>\n"
-            "struct Existing {};\n"
-        )
-
-        result = self.library_insert.remove_duplicate_prologue_lines(body, source)
-
-        self.assertNotIn("using ll = long long;", result)
-        self.assertIn("template<typename T>", result)
-        self.assertIn("struct Box", result)
-
-    def test_duplicate_non_prologue_line_at_top_is_kept(self) -> None:
-        body = (
-            "template<typename T>\n"
-            "struct Box {};\n"
-        )
-
-        result = self.library_insert.remove_duplicate_prologue_lines(body, body)
-
-        self.assertEqual(result, body)
-
-    def test_using_alias_duplicate_ignores_atcoder_namespace_for_comparison_only(self) -> None:
-        body = (
-            "using mint = atcoder::modint998244353;\n"
-            "\n"
-            "struct Box {};\n"
-        )
-        source = "using mint = modint998244353;\n"
-
-        result = self.library_insert.remove_duplicate_prologue_lines(body, source)
-
-        self.assertNotIn("using mint", result)
-        self.assertIn("struct Box", result)
-
-    def test_atcoder_namespace_is_not_removed_from_inserted_code(self) -> None:
-        body = (
-            "using mint = atcoder::modint998244353;\n"
-            "\n"
-            "struct Box {};\n"
-        )
-
-        result = self.library_insert.remove_duplicate_prologue_lines(body, "")
-
-        self.assertIn("using mint = atcoder::modint998244353;", result)
-
-
-class LibraryCommandTests(unittest.TestCase):
-    def setUp(self) -> None:
-        self.tmp = tempfile.TemporaryDirectory()
-        self.problem_dir = Path(self.tmp.name)
-        self.main_cpp = self.problem_dir / "main.cpp"
-        self.main_cpp.write_text(
-            "#include <bits/stdc++.h>\n"
-            "using namespace std;\n"
-            "\n"
-            "#define rep(i, n) for (int i=0; i<n; i++)\n"
-            "\n"
-            "int main() {\n"
-            "    return 0;\n"
-            "}\n",
-            encoding="utf-8",
-        )
-
-    def tearDown(self) -> None:
-        self.tmp.cleanup()
-
-    def run_lib(self, *args: str) -> subprocess.CompletedProcess[str]:
-        env = {**os.environ, "ICPC_KIT": str(ROOT)}
-        return subprocess.run(
-            [str(ROOT / "bin" / "lib"), *args],
-            cwd=self.problem_dir,
-            env=env,
-            text=True,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            check=False,
-        )
-
-    def test_inserts_library_before_main(self) -> None:
-        result = self.run_lib("seg")
-
-        source = self.main_cpp.read_text(encoding="utf-8")
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertLess(source.index("struct SegTree"), source.index("int main()"))
-        self.assertEqual(source.count("#include <bits/stdc++.h>"), 1)
-        self.assertIn("inserted: seg", result.stdout)
-
-    def test_keeps_include_using_define_group_together(self) -> None:
-        self.main_cpp.write_text(
-            "#include <bits/stdc++.h>\n"
-            "using namespace std;\n"
-            "\n"
-            "int main() {\n"
-            "    return 0;\n"
-            "}\n",
-            encoding="utf-8",
-        )
-
-        result = self.run_lib("bit")
-
-        source = self.main_cpp.read_text(encoding="utf-8")
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn(
-            "#include <bits/stdc++.h>\n"
-            "using namespace std;\n"
-            "using ll = long long;\n"
-            "\n"
-            "struct Ops",
-            source,
-        )
-
-    def test_skips_duplicate_prologue_lines(self) -> None:
-        self.main_cpp.write_text((ROOT / "template" / "2" / "main.cpp").read_text(encoding="utf-8"), encoding="utf-8")
-
-        result = self.run_lib("bit")
-
-        source = self.main_cpp.read_text(encoding="utf-8")
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(source.count("using ll = long long;"), 1)
-        self.assertLess(source.index("struct Ops"), source.index("int main()"))
-        self.assertIn("inserted: bit", result.stdout)
-
-    def test_accepts_uppercase_name(self) -> None:
-        result = self.run_lib("UF")
-
-        source = self.main_cpp.read_text(encoding="utf-8")
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertLess(source.index("struct UnionFind"), source.index("int main()"))
-        self.assertIn("inserted: uf", result.stdout)
-
-    def test_rejects_hyphen_prefixed_library_name(self) -> None:
-        result = self.run_lib("-uf")
-
-        source = self.main_cpp.read_text(encoding="utf-8")
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("must not start with '-'", result.stderr)
-        self.assertNotIn("struct UnionFind", source)
-
-    def test_rejects_double_hyphen_library_name(self) -> None:
-        result = self.run_lib("--bit")
-
-        source = self.main_cpp.read_text(encoding="utf-8")
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("must not start with '-'", result.stderr)
-        self.assertNotIn("FenwickTree", source)
-
-    def test_does_not_insert_same_library_twice(self) -> None:
-        first = self.run_lib("seg")
-        second = self.run_lib("seg")
-
-        source = self.main_cpp.read_text(encoding="utf-8")
-        self.assertEqual(first.returncode, 0, first.stderr)
-        self.assertEqual(second.returncode, 0, second.stderr)
-        self.assertEqual(source.count("struct SegTree"), 1)
-        self.assertIn("already inserted: seg", second.stdout)
-
-    def test_library_insert_uses_in_place_write(self) -> None:
-        source = (ROOT / "scripts" / "library_insert" / "library_insert.py").read_text(encoding="utf-8")
-
-        self.assertIn('path.open("r+", encoding="utf-8")', source)
-        self.assertNotIn("main_cpp.write_text", source)
-
-    def test_list_shows_available_libraries(self) -> None:
-        result = self.run_lib("--list")
-
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("seg", result.stdout)
-        self.assertIn("uf", result.stdout)
-
-
-class NewWorkCommandTests(unittest.TestCase):
+class RandomTestScaffoldTests(unittest.TestCase):
+    def test_missing_random_test_files_are_created_from_template(self) -> None:
+        random_test = load_random_test_module()
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            (tmp_path / "main.cpp").write_text("int main(){return 0;}\n", encoding="utf-8")
+            original_cwd = Path.cwd()
+            try:
+                os.chdir(tmp_path)
+                with contextlib.redirect_stdout(io.StringIO()):
+                    exit_code = random_test.run_random_tests(1, save=False)
+            finally:
+                os.chdir(original_cwd)
+
+            self.assertEqual(exit_code, 1)
+            self.assertTrue((tmp_path / "randomTest" / "gen.cpp").is_file())
+            self.assertTrue((tmp_path / "randomTest" / "naive.cpp").is_file())
+
+
+class PresetTests(unittest.TestCase):
     def setUp(self) -> None:
         self.tmp = tempfile.TemporaryDirectory()
         self.root = Path(self.tmp.name)
-        shutil.copytree(ROOT / "bin", self.root / "bin")
-        shutil.copytree(ROOT / "scripts" / "new_work", self.root / "scripts" / "new_work")
-        shutil.copytree(ROOT / "template", self.root / "template")
+        (self.root / "contests").mkdir()
 
     def tearDown(self) -> None:
         self.tmp.cleanup()
 
-    def run_nw(self, *args: str) -> subprocess.CompletedProcess[str]:
-        env = {**os.environ, "ICPC_KIT": str(self.root)}
+    def write(self, body: str) -> None:
+        (self.root / "contests" / "demo.ini").write_text(body, encoding="utf-8")
+
+    def test_loads_defaults_and_problem_overrides(self) -> None:
+        self.write(
+            "[contest]\n"
+            "directory = Asia/2099\n"
+            "problems = A B C\n"
+            "[default]\n"
+            "time_limit = 3\n"
+            "[B]\n"
+            "judge = float  ; 小数\n"
+            "eps = 1e-9\n"
+            "time_limit = 6\n"
+            "[C]\n"
+            "judge = interactive\n"
+            "interactor = interactor.cc\n"
+        )
+
+        preset = kit_preset.load_preset(self.root, "demo")
+
+        self.assertEqual(list(preset.problems), ["A", "B", "C"])
+        self.assertEqual(preset.minutes, 300)
+        self.assertEqual(preset.zip_name, "demo.zip")
+        self.assertEqual(preset.problems["A"].judge, "exact")
+        self.assertEqual(preset.problems["A"].time_limit, 3.0)
+        self.assertEqual(preset.problems["B"].judge, "float")
+        self.assertEqual(preset.problems["B"].eps, 1e-9)
+        self.assertEqual(preset.problems["B"].time_limit, 6.0)
+        self.assertEqual(preset.problems["C"].program, "interactor.cc")
+        self.assertEqual(preset.problems["C"].ac_exit_code, 42)
+
+    def test_rejects_unknown_judge(self) -> None:
+        self.write("[contest]\ndirectory = X\nproblems = A\n[A]\njudge = special\n")
+        with self.assertRaisesRegex(KitError, "judge = special"):
+            kit_preset.load_preset(self.root, "demo")
+
+    def test_requires_program_for_interactive(self) -> None:
+        self.write("[contest]\ndirectory = X\nproblems = A\n[A]\njudge = interactive\n")
+        with self.assertRaisesRegex(KitError, "interactor"):
+            kit_preset.load_preset(self.root, "demo")
+
+    def test_rejects_section_not_in_problems(self) -> None:
+        self.write("[contest]\ndirectory = X\nproblems = A\n[Z]\ntime_limit = 2\n")
+        with self.assertRaisesRegex(KitError, r"\[Z\]"):
+            kit_preset.load_preset(self.root, "demo")
+
+    def test_rejects_directory_outside_kit(self) -> None:
+        self.write("[contest]\ndirectory = ../outside\nproblems = A\n")
+        with self.assertRaisesRegex(KitError, "directory"):
+            kit_preset.load_preset(self.root, "demo")
+
+    def test_missing_preset_lists_available_ones(self) -> None:
+        self.write("[contest]\ndirectory = X\nproblems = A\n")
+        with self.assertRaisesRegex(KitError, "demo"):
+            kit_preset.load_preset(self.root, "nothing")
+
+
+class CompareTests(unittest.TestCase):
+    def test_exact_ignores_whitespace_layout(self) -> None:
+        self.assertTrue(kit_judge.same_exact(b"1 2\n3\n", b"1\n2 3"))
+        self.assertFalse(kit_judge.same_exact(b"1 2\n", b"1 3\n"))
+
+    def test_float_accepts_absolute_or_relative_error(self) -> None:
+        self.assertTrue(kit_judge.same_float(b"0.3333333\n", b"0.3333333333\n", 1e-6))
+        self.assertTrue(kit_judge.same_float(b"1000000.5\n", b"1000000.0\n", 1e-6))
+        self.assertFalse(kit_judge.same_float(b"0.333\n", b"0.3333333333\n", 1e-6))
+        self.assertFalse(kit_judge.same_float(b"abc\n", b"0.5\n", 1e-6))
+        self.assertFalse(kit_judge.same_float(b"nan\n", b"0.5\n", 1e-6))
+        self.assertFalse(kit_judge.same_float(b"0.5 1\n", b"0.5\n", 1e-6))
+
+
+class ContestRecordTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.start = datetime(2026, 12, 6, 11, 0, 0)
+        self.record = kit_contest.Record(contest="demo", start=self.start, minutes=300)
+
+    def submit(self, problem: str, verdict: str, minutes: int, after: bool = False) -> None:
+        self.record.submissions.append(kit_contest.Submission(problem, minutes * 60, verdict, after))
+
+    def test_penalty_counts_rejections_before_ac_but_not_compile_errors(self) -> None:
+        self.submit("A", "WA", 10)
+        self.submit("A", "CE", 20)
+        self.submit("A", "AC", 42)
+        self.submit("A", "WA", 50)
+
+        status = kit_contest.problem_status(self.record, "A")
+
+        self.assertTrue(status.solved)
+        self.assertEqual(status.rejected, 1)
+        self.assertEqual(status.penalty, 42 + 20)
+        self.assertEqual(kit_contest.totals(self.record, ["A", "B"]), (1, 62))
+
+    def test_after_contest_ac_is_kept_separately(self) -> None:
+        self.submit("B", "TLE", 100)
+        self.submit("B", "AC", 372, after=True)
+
+        status = kit_contest.problem_status(self.record, "B")
+
+        self.assertFalse(status.solved)
+        self.assertEqual(status.after_ac_seconds, 372 * 60)
+        self.assertEqual(kit_contest.totals(self.record, ["B"]), (0, 0))
+
+
+def cpp(source: str) -> str:
+    return source.strip() + "\n"
+
+
+SUM_SOLUTION = cpp(
+    """
+#include <iostream>
+int main() { long long a, b; std::cin >> a >> b; std::cout << a + b << std::endl; }
+"""
+)
+
+CHECKER_SOURCE = cpp(
+    """
+#include <fstream>
+int main(int argc, char** argv) {
+    if (argc < 4) return 2;
+    std::ifstream in(argv[1]), out(argv[2]);
+    long long n, a, b;
+    in >> n;
+    if (!(out >> a >> b)) return 1;
+    return a + b == n ? 0 : 1;
+}
+"""
+)
+
+INTERACTOR_SOURCE = cpp(
+    """
+#include <cstdio>
+#include <fstream>
+#include <iostream>
+int main(int argc, char** argv) {
+    if (argc < 4) return 2;
+    std::ifstream in(argv[1]);
+    long long x;
+    in >> x;
+    std::cout << x << std::endl;
+    long long y;
+    if (!(std::cin >> y)) return 43;
+    return y == x + 1 ? 42 : 43;
+}
+"""
+)
+
+DEEP_RECURSION_SOLUTION = cpp(
+    """
+#include <iostream>
+#include <vector>
+std::vector<std::vector<int>> g;
+std::vector<int> sz;
+int dfs(int v, int p) {
+    sz[v] = 1;
+    for (int u : g[v]) if (u != p) sz[v] += dfs(u, v);
+    return sz[v];
+}
+int main() {
+    int n; std::cin >> n;
+    g.resize(n); sz.resize(n);
+    for (int i = 0; i + 1 < n; i++) { g[i].push_back(i + 1); g[i + 1].push_back(i); }
+    std::cout << dfs(0, -1) << std::endl;
+}
+"""
+)
+
+
+class KitFlowTests(unittest.TestCase):
+    """start → t / st → ct → もう一度 start（アーカイブ）までを、小さな大会データで通して確かめる。"""
+
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        for name in ("bin", "scripts", "template"):
+            shutil.copytree(ROOT / name, self.root / name, ignore=shutil.ignore_patterns("__pycache__"))
+        (self.root / "contests").mkdir()
+        (self.root / "data").mkdir()
+        self.files = {
+            "judgedata/A/001.in": "1 2\n",
+            "judgedata/A/001.ans": "3\n",
+            "judgedata/A/002.in": "5 7\n",
+            "judgedata/A/002.ans": "12\n",
+            "judgedata/B/001.in": "3\n",
+            "judgedata/B/001.ans": "0.3333333333\n",
+            "judgedata/C/001.in": "4\n",
+            "judgedata/C/001.ans": "2 2\n",
+            "judgedata/C/checker.cpp": CHECKER_SOURCE,
+            "judgedata/D/001.in": "5\n",
+            "judgedata/D/001.ans": "6\n",
+            "judgedata/D/interactor.cpp": INTERACTOR_SOURCE,
+        }
+        self.write_zip(self.files)
+        self.write_preset()
+        self.workspace = self.root / "Contest" / "demo"
+
+    def tearDown(self) -> None:
+        self.tmp.cleanup()
+
+    def write_zip(self, files) -> None:
+        with zipfile.ZipFile(self.root / "data" / "demo.zip", "w") as archive:
+            for name, body in files.items():
+                archive.writestr(name, body)
+
+    def write_preset(self, extra: str = "", sha256: str = "") -> None:
+        digest = sha256 or kit_check_sha256(self.root / "data" / "demo.zip")
+        (self.root / "contests" / "demo.ini").write_text(
+            "[contest]\n"
+            "title = Demo Contest\n"
+            "directory = Contest/demo\n"
+            "minutes = 60\n"
+            "zip = demo.zip\n"
+            "zip_root = judgedata\n"
+            "url = https://example.com/demo.zip\n"
+            f"sha256 = {digest}\n"
+            "problems = A B C D\n"
+            "[B]\n"
+            "judge = float\n"
+            "[C]\n"
+            "judge = checker\n"
+            "checker = checker.cpp\n"
+            "[D]\n"
+            "judge = interactive\n"
+            "interactor = interactor.cpp\n" + extra,
+            encoding="utf-8",
+        )
+
+    def run_kit(self, command: str, *args: str, cwd=None, at=None) -> subprocess.CompletedProcess:
+        env = {
+            **os.environ,
+            "ICPC_KIT": str(self.root),
+            "CXX": os.environ.get("CXX", "g++"),
+            "NO_COLOR": "1",
+            "PATH": f"{self.root / 'bin'}:{os.environ['PATH']}",
+        }
+        env.pop("ICPC_KIT_NOW", None)
+        if at is not None:
+            env["ICPC_KIT_NOW"] = at.isoformat(timespec="seconds")
         return subprocess.run(
-            [str(self.root / "bin" / "nw"), *args],
+            [str(self.root / "bin" / command), *args],
+            cwd=str(cwd or self.root),
             env=env,
+            stdin=subprocess.DEVNULL,
             text=True,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             check=False,
         )
 
-    def test_nw_uses_python_implementation(self) -> None:
-        wrapper = (ROOT / "bin" / "nw").read_text(encoding="utf-8")
+    def start_contest(self) -> datetime:
+        result = self.run_kit("start", "demo")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        record = json.loads((self.workspace / ".contest" / "record.json").read_text(encoding="utf-8"))
+        return datetime.fromisoformat(record["start"])
 
-        self.assertIn("scripts/new_work/new_work.py", wrapper)
-        self.assertTrue((ROOT / "scripts" / "new_work" / "new_work.py").is_file())
+    def solve(self, problem: str, source: str) -> Path:
+        directory = self.workspace / problem
+        (directory / "main.cpp").write_text(source, encoding="utf-8")
+        return directory
 
-    def test_creates_next_work_with_all_problem_directories(self) -> None:
-        for index in range(1, 4):
-            (self.root / "ICPC" / f"work{index}").mkdir(parents=True)
+    def test_start_creates_workspace_and_record(self) -> None:
+        self.start_contest()
 
-        result = self.run_nw("--template", "2")
+        for problem in "ABCD":
+            self.assertTrue((self.workspace / problem / "main.cpp").is_file())
+            self.assertTrue((self.workspace / problem / "test").is_dir())
+        self.assertTrue((self.root / "data" / "demo" / "judgedata" / "A" / "001.in").is_file())
 
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("template/2", result.stdout)
-        for problem in "ABCDEFGHI":
-            problem_dir = self.root / "ICPC" / "work4" / problem
-            self.assertTrue((problem_dir / "main.cpp").is_file())
-            self.assertTrue((problem_dir / "main.py").is_file())
-            self.assertTrue((problem_dir / "test" / "sample-1.in").is_file())
-            self.assertTrue((problem_dir / "randomTest" / "gen.cpp").is_file())
-            self.assertTrue((problem_dir / "secret").is_dir())
-            self.assertEqual(list((problem_dir / "secret").iterdir()), [])
+    def test_st_records_penalty_like_icpc(self) -> None:
+        start = self.start_contest()
+        directory = self.solve("A", cpp("#include <iostream>\nint main(){ std::cout << 0 << std::endl; }"))
+        wa = self.run_kit("st", cwd=directory, at=start + timedelta(minutes=10))
+        self.solve("A", SUM_SOLUTION)
+        ac = self.run_kit("st", cwd=directory, at=start + timedelta(minutes=30))
 
-    def test_default_template_contains_shared_directories(self) -> None:
-        self.assertTrue((ROOT / "template" / "default" / "test" / "sample-1.in").is_file())
-        self.assertTrue((ROOT / "template" / "default" / "randomTest" / "gen.cpp").is_file())
-        self.assertTrue((ROOT / "template" / "default" / "randomTest" / "naive.cpp").is_file())
+        self.assertIn("A: WA  ケース 001", wa.stdout)
+        self.assertIn("A: AC", ac.stdout)
+        self.assertIn("1完 ペナルティ 50", ac.stdout)
 
-    def test_missing_test_directories_fall_back_to_default_template(self) -> None:
-        (self.root / "template" / "default" / "randomTest" / "gen.cpp").write_text("default random\n", encoding="utf-8")
-        (self.root / "template" / "mikan").mkdir()
-        shutil.copy2(self.root / "template" / "2" / "main.cpp", self.root / "template" / "mikan" / "main.cpp")
-        shutil.copy2(self.root / "template" / "2" / "main.py", self.root / "template" / "mikan" / "main.py")
+    def test_compile_error_is_not_penalized_and_shows_message(self) -> None:
+        start = self.start_contest()
+        directory = self.solve("A", "int main( {\n")
+        ce = self.run_kit("st", cwd=directory, at=start + timedelta(minutes=5))
+        self.solve("A", SUM_SOLUTION)
+        ac = self.run_kit("st", cwd=directory, at=start + timedelta(minutes=7))
 
-        result = self.run_nw("--template", "mikan", "--name", "mikan")
+        self.assertIn("error", ce.stdout)
+        self.assertIn("A: CE", ce.stdout)
+        self.assertIn("1完 ペナルティ 7", ac.stdout)
 
-        problem_dir = self.root / "ICPC" / "mikan" / "A"
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual((problem_dir / "randomTest" / "gen.cpp").read_text(encoding="utf-8"), "default random\n")
-        self.assertTrue((problem_dir / "test" / "sample-1.in").is_file())
+    def test_float_checker_and_interactive_judges(self) -> None:
+        start = self.start_contest()
+        at = start + timedelta(minutes=1)
+        float_ok = self.run_kit(
+            "st",
+            cwd=self.solve("B", cpp("#include <cstdio>\nint main(){ std::printf(\"%.7f\\n\", 1.0 / 3); }")),
+            at=at,
+        )
+        checker_ok = self.run_kit(
+            "st", cwd=self.solve("C", cpp("#include <cstdio>\nint main(){ std::printf(\"1 3\\n\"); }")), at=at
+        )
+        checker_ng = self.run_kit(
+            "st", cwd=self.solve("C", cpp("#include <cstdio>\nint main(){ std::printf(\"1 1\\n\"); }")), at=at
+        )
+        interactive_ok = self.run_kit(
+            "st",
+            cwd=self.solve("D", cpp("#include <iostream>\nint main(){ long long x; std::cin >> x; std::cout << x + 1 << std::endl; }")),
+            at=at,
+        )
+        interactive_ng = self.run_kit(
+            "st",
+            cwd=self.solve("D", cpp("#include <iostream>\nint main(){ long long x; std::cin >> x; std::cout << x << std::endl; }")),
+            at=at,
+        )
 
-    def test_template_specific_random_test_directory_is_used_when_present(self) -> None:
-        template_dir = self.root / "template" / "mikan"
-        random_test_dir = template_dir / "randomTest"
-        template_dir.mkdir()
-        random_test_dir.mkdir()
-        shutil.copy2(self.root / "template" / "2" / "main.cpp", template_dir / "main.cpp")
-        shutil.copy2(self.root / "template" / "2" / "main.py", template_dir / "main.py")
-        (random_test_dir / "gen.cpp").write_text("mikan random\n", encoding="utf-8")
+        self.assertIn("B: AC", float_ok.stdout)
+        self.assertIn("C: AC", checker_ok.stdout)
+        self.assertIn("C: WA", checker_ng.stdout)
+        self.assertIn("D: AC", interactive_ok.stdout)
+        self.assertIn("D: WA", interactive_ng.stdout)
 
-        result = self.run_nw("--template", "mikan", "--name", "mikan")
+    def test_sample_test_shows_expected_output_and_survives_deep_recursion(self) -> None:
+        self.start_contest()
+        directory = self.solve("A", DEEP_RECURSION_SOLUTION)
+        (directory / "test" / "sample-1.in").write_text("1000000\n", encoding="utf-8")
+        (directory / "test" / "sample-1.out").write_text("1000000\n", encoding="utf-8")
+        (directory / "test" / "sample-2.in").write_text("3\n", encoding="utf-8")
+        (directory / "test" / "sample-2.out").write_text("4\n", encoding="utf-8")
 
-        problem_dir = self.root / "ICPC" / "mikan" / "A"
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual((problem_dir / "randomTest" / "gen.cpp").read_text(encoding="utf-8"), "mikan random\n")
-        self.assertTrue((problem_dir / "test" / "sample-1.in").is_file())
+        result = self.run_kit("t", cwd=directory)
 
-    def test_creates_named_work_directory(self) -> None:
-        result = self.run_nw("--name", "2026")
+        self.assertIn("sample-1: AC", result.stdout, result.stdout + result.stderr)
+        self.assertIn("sample-2: WA", result.stdout)
+        self.assertIn("--- 期待する出力 ---\n4", result.stdout)
+        self.assertIn("1 / 2 AC", result.stdout)
 
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("created", result.stdout)
-        for problem in "ABCDEFGHI":
-            self.assertTrue((self.root / "ICPC" / "2026" / problem / "main.cpp").is_file())
+    def test_after_contest_submission_is_recorded_separately(self) -> None:
+        start = self.start_contest()
+        directory = self.solve("A", SUM_SOLUTION)
+        result = self.run_kit("st", cwd=directory, at=start + timedelta(hours=2, minutes=5))
+        board = self.run_kit("ct", cwd=self.workspace, at=start + timedelta(hours=2, minutes=6))
 
-    def test_invalid_template_falls_back_to_default_template(self) -> None:
-        result = self.run_nw("--template", "abc")
+        self.assertIn("コンテスト後の提出", result.stdout)
+        self.assertIn("0完 ペナルティ 0", result.stdout)
+        self.assertIn("(AC 2:05)", board.stdout)
 
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("template/default", result.stdout)
+    def test_restart_archives_previous_attempt(self) -> None:
+        start = self.start_contest()
+        directory = self.solve("A", SUM_SOLUTION)
+        self.run_kit("st", cwd=directory, at=start + timedelta(minutes=12))
 
-    def test_positional_template_argument_is_rejected(self) -> None:
-        result = self.run_nw("2")
+        running = self.run_kit("start", "demo", at=start + timedelta(minutes=30))
+        restarted = self.run_kit("start", "demo", at=start + timedelta(hours=2))
+        board = self.run_kit("ct", cwd=self.workspace, at=start + timedelta(hours=2, minutes=1))
+
+        self.assertNotEqual(running.returncode, 0)
+        self.assertIn("コンテスト中", running.stdout)
+        self.assertEqual(restarted.returncode, 0, restarted.stdout + restarted.stderr)
+        archived = list((self.root / "archive" / "demo").iterdir())
+        self.assertEqual(len(archived), 1)
+        self.assertEqual((archived[0] / "A" / "main.cpp").read_text(encoding="utf-8"), SUM_SOLUTION)
+        self.assertNotEqual((self.workspace / "A" / "main.cpp").read_text(encoding="utf-8"), SUM_SOLUTION)
+        self.assertIn("2回目", board.stdout)
+        self.assertIn("前回", board.stdout)
+        self.assertIn("AC 0:12", board.stdout)
+
+    def test_start_leaves_foreign_directory_alone(self) -> None:
+        (self.workspace / "A").mkdir(parents=True)
+        (self.workspace / "A" / "main.cpp").write_text("mine\n", encoding="utf-8")
+
+        result = self.run_kit("start", "demo")
 
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn("unknown argument", result.stderr)
+        self.assertIn("start で作ったフォルダではない", result.stderr)
+        self.assertEqual((self.workspace / "A" / "main.cpp").read_text(encoding="utf-8"), "mine\n")
 
-    def test_invalid_name_is_rejected(self) -> None:
-        result = self.run_nw("--name", "../contest")
+    def test_start_stops_when_settings_do_not_match_zip(self) -> None:
+        self.write_preset(extra="[A]\njudge = checker\nchecker = missing.cpp\n")
+
+        result = self.run_kit("start", "demo")
 
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn("invalid name", result.stderr)
+        self.assertIn("A: 設定では「チェッカー」ですが", result.stderr)
+        self.assertFalse(self.workspace.exists())
+
+    def test_start_detects_judge_program_in_exact_problem(self) -> None:
+        files = dict(self.files)
+        files["judgedata/A/output_checker.cc"] = CHECKER_SOURCE
+        self.write_zip(files)
+        self.write_preset()
+
+        result = self.run_kit("start", "demo")
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("A: 設定では「通常」ですが", result.stderr)
+
+    def test_start_rejects_zip_with_different_checksum(self) -> None:
+        self.write_preset(sha256="0" * 64)
+
+        result = self.run_kit("start", "demo")
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("sha256", result.stderr)
+
+    def test_missing_zip_shows_download_url(self) -> None:
+        (self.root / "data" / "demo.zip").unlink()
+
+        result = self.run_kit("start", "demo")
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("data/demo.zip がありません", result.stderr)
+        self.assertIn("https://example.com/demo.zip", result.stderr)
+
+
+def kit_check_sha256(path: Path) -> str:
+    import hashlib
+
+    return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
 if __name__ == "__main__":

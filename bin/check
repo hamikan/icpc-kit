@@ -121,12 +121,12 @@ check_selected_cxx
 
 check_command python3
 check_command g++
-check_command oj
-check_command nw
-check_command rt
-check_command ace
-check_command lib
+check_command start
+check_command t
 check_command st
+check_command rt
+check_command ct
+check_command ace
 
 if [ "$failures" -eq 0 ]; then
   echo "All required checks passed."
