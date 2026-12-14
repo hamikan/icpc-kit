@@ -43,6 +43,11 @@ def cases_dir(root: Path, preset: Preset, problem: str) -> Path:
     return cases_dirs(root, preset, problem)[0]
 
 
+def kit_judge_source(root: Path, preset: Preset, problem: str) -> Path:
+    """キットが用意した判定プログラム（testlib 形式）のソース。"""
+    return root / "judges" / preset.name / f"{problem}.cpp"
+
+
 def program_path(root: Path, preset: Preset, problem: str) -> Path:
     """判定プログラムのソース。最初に見つかったフォルダのものを使う。"""
     program = preset.problems[problem].program or ""
@@ -285,6 +290,8 @@ def validate_data(root: Path, preset: Preset) -> List[str]:
                 errors.append(f"{problem}: {input_path.name} に対応する想定解がありません")
                 break
 
+        if spec.kit_judge and not kit_judge_source(root, preset, problem).is_file():
+            errors.append(f"{problem}: 判定プログラム judges/{preset.name}/{problem}.cpp がありません")
         if spec.program is not None:
             source = program_path(root, preset, problem)
             referenced.setdefault(source.parent.resolve(), set()).add(source.name)
@@ -331,9 +338,24 @@ def validate_data(root: Path, preset: Preset) -> List[str]:
 
 def build_helpers(root: Path, preset: Preset, log: Callable[[str], None] = print) -> None:
     for problem, spec in preset.problems.items():
-        if spec.program is None:
-            continue
-        build_helper(root, preset, problem, spec, log)
+        if spec.kit_judge:
+            build_kit_judge(root, preset, problem, log)
+        elif spec.program is not None:
+            build_helper(root, preset, problem, spec, log)
+
+
+def build_kit_judge(root: Path, preset: Preset, problem: str, log: Callable[[str], None]) -> None:
+    source = kit_judge_source(root, preset, problem)
+    output = helper_path(root, preset, problem)
+    if not source.is_file():
+        raise KitError(f"判定プログラム judges/{preset.name}/{problem}.cpp がありません")
+    if output.is_file() and output.stat().st_mtime >= source.stat().st_mtime:
+        return
+    log(f"{problem} の判定プログラムをビルドしています...")
+    output.parent.mkdir(parents=True, exist_ok=True)
+    result = compile_cpp(source, output, [*HELPER_FLAGS, "-I", str(TESTLIB_DIR)])
+    if not result.ok:
+        raise KitError(f"{problem} の判定プログラムをビルドできませんでした:\n{result.message}")
 
 
 def build_helper(root: Path, preset: Preset, problem: str, spec: ProblemSpec, log: Callable[[str], None]) -> None:
@@ -344,10 +366,11 @@ def build_helper(root: Path, preset: Preset, problem: str, spec: ProblemSpec, lo
         return
     output.parent.mkdir(parents=True, exist_ok=True)
     if source.suffix == ".jar":
-        # Java の判定プログラムはビルドせず、java -jar で呼ぶ小さなスクリプトを置く
+        # Java の判定プログラムはビルドせず、java -jar で呼ぶ小さなスクリプトを置く。
+        # 古い JAG の jar には画面を開く処理が入っているので、headless にして絶対に開かせない。
         if shutil.which("java") is None:
             raise KitError(f"{problem} の判定プログラム（{spec.program}）を動かすには Java が必要です。Java をインストールしてください。")
-        output.write_text(f"#!/bin/sh\nexec java -jar '{source}' \"$@\"\n")
+        output.write_text(f"#!/bin/sh\nexec java -Djava.awt.headless=true -jar '{source}' \"$@\"\n")
         output.chmod(0o755)
         return
     log(f"{problem} の判定プログラム（{spec.program}）をビルドしています...")

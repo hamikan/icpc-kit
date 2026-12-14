@@ -589,10 +589,14 @@ class PresetTests(unittest.TestCase):
         with self.assertRaisesRegex(KitError, "judge = special"):
             kit_preset.load_preset(self.root, "demo")
 
-    def test_requires_program_for_interactive(self) -> None:
-        self.write("[contest]\ndirectory = X\nproblems = A\n[A]\njudge = interactive\n")
-        with self.assertRaisesRegex(KitError, "interactor"):
-            kit_preset.load_preset(self.root, "demo")
+    def test_judge_without_program_uses_kit_judge(self) -> None:
+        self.write("[contest]\ndirectory = X\nproblems = A B\n[A]\njudge = interactive\n[B]\njudge = float\ndigits = 3\n")
+
+        preset = kit_preset.load_preset(self.root, "demo")
+
+        self.assertTrue(preset.problems["A"].kit_judge)
+        self.assertIsNone(preset.problems["A"].program)
+        self.assertEqual(preset.problems["B"].digits, 3)
 
     def test_rejects_section_not_in_problems(self) -> None:
         self.write("[contest]\ndirectory = X\nproblems = A\n[Z]\ntime_limit = 2\n")
@@ -623,6 +627,12 @@ class CompareTests(unittest.TestCase):
         # 期待値 0.001 に対して 0.00005 ずれた出力：絶対誤差 5e-5、相対誤差 0.05
         self.assertTrue(kit_judge.same_float(b"0.00105", b"0.001", 1e-4, "absolute"))
         self.assertFalse(kit_judge.same_float(b"0.00105", b"0.001", 1e-4, "relative"))
+
+    def test_float_digits_requires_exact_fraction_length(self) -> None:
+        self.assertTrue(kit_judge.same_float(b"0.333 7", b"0.33333333 7", 1e-3, "absolute", 3))
+        self.assertFalse(kit_judge.same_float(b"0.3333 7", b"0.33333333 7", 1e-3, "absolute", 3))
+        self.assertFalse(kit_judge.same_float(b"0.33 7", b"0.33333333 7", 1e-2, "absolute", 3))
+        self.assertTrue(kit_judge.same_float(b"-1.500", b"-1.5", 1e-6, "either", 3))
 
     def test_float_accepts_absolute_or_relative_error(self) -> None:
         self.assertTrue(kit_judge.same_float(b"0.3333333\n", b"0.3333333333\n", 1e-6))
@@ -736,6 +746,34 @@ int main(int argc, char** argv) {
 }
 """.strip() + "\n"
 
+KIT_CHECKER = cpp(
+    """
+#include "testlib.h"
+int main(int argc, char* argv[]) {
+    registerTestlibCmd(argc, argv);
+    long long n = inf.readLong();
+    long long a = ouf.readLong(), b = ouf.readLong();
+    if (a + b != n) quitf(_wa, "sum is %lld", a + b);
+    quitf(_ok, "ok");
+}
+"""
+)
+
+KIT_INTERACTOR = cpp(
+    """
+#include "testlib.h"
+#include <iostream>
+int main(int argc, char* argv[]) {
+    registerInteraction(argc, argv);
+    long long x = inf.readLong();
+    std::cout << x << std::endl;
+    long long y = ouf.readLong();
+    if (y != x + 1) quitf(_wa, "expected %lld", x + 1);
+    quitf(_ok, "ok");
+}
+"""
+)
+
 DEEP_RECURSION_SOLUTION = cpp(
     """
 #include <iostream>
@@ -763,7 +801,7 @@ class KitFlowTests(unittest.TestCase):
     def setUp(self) -> None:
         self.tmp = tempfile.TemporaryDirectory()
         self.root = Path(self.tmp.name)
-        for name in ("bin", "scripts", "template"):
+        for name in ("bin", "scripts", "template", "third_party"):
             shutil.copytree(ROOT / name, self.root / name, ignore=shutil.ignore_patterns("__pycache__"))
         (self.root / "contests").mkdir()
         (self.root / "data").mkdir()
@@ -1106,6 +1144,46 @@ class KitFlowTests(unittest.TestCase):
 
         self.assertIn("A: AC", ok.stdout, ok.stdout + ok.stderr)
         self.assertIn("A: WA", ng.stdout, ng.stdout + ng.stderr)
+
+    def test_kit_judges_in_testlib_style(self) -> None:
+        # [C] [D] から判定プログラムの指定を外すと、キットの judges/demo/C.cpp・D.cpp を使う
+        ini = self.root / "contests" / "demo.ini"
+        text = (
+            ini.read_text(encoding="utf-8")
+            .replace("checker = checker.cpp\n", "")
+            .replace("interactor = interactor.cpp\n", "")
+            .replace("problems = A B C D\n", "problems = A B C D\nignore_programs = checker.cpp interactor.cpp\n")
+        )
+        ini.write_text(text, encoding="utf-8")
+        judges = self.root / "judges" / "demo"
+        judges.mkdir(parents=True)
+        (judges / "C.cpp").write_text(KIT_CHECKER, encoding="utf-8")
+        (judges / "D.cpp").write_text(KIT_INTERACTOR, encoding="utf-8")
+
+        start = self.start_contest()
+        at = start + timedelta(minutes=1)
+        checker_ok = self.run_kit(
+            "st", cwd=self.solve("C", cpp("#include <cstdio>\nint main(){ std::printf(\"1 3\\n\"); }")), at=at
+        )
+        checker_ng = self.run_kit(
+            "st", cwd=self.solve("C", cpp("#include <cstdio>\nint main(){ std::printf(\"1 1\\n\"); }")), at=at
+        )
+        interactive_ok = self.run_kit(
+            "st",
+            cwd=self.solve("D", cpp("#include <iostream>\nint main(){ long long x; std::cin >> x; std::cout << x + 1 << std::endl; }")),
+            at=at,
+        )
+        interactive_ng = self.run_kit(
+            "st",
+            cwd=self.solve("D", cpp("#include <iostream>\nint main(){ long long x; std::cin >> x; std::cout << x << std::endl; }")),
+            at=at,
+        )
+
+        self.assertIn("C: AC", checker_ok.stdout, checker_ok.stdout + checker_ok.stderr)
+        self.assertIn("C: WA", checker_ng.stdout)
+        self.assertIn("sum is 2", checker_ng.stdout)
+        self.assertIn("D: AC", interactive_ok.stdout, interactive_ok.stdout + interactive_ok.stderr)
+        self.assertIn("D: WA", interactive_ng.stdout)
 
     def test_extra_archive_adds_more_cases(self) -> None:
         main_zip = self.root / "data" / "main.zip"

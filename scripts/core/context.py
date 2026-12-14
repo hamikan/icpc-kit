@@ -37,7 +37,7 @@ class ProblemContext:
 
     @property
     def helper(self) -> Optional[Path]:
-        if self.spec.program is None:
+        if self.spec.program is None and not self.spec.kit_judge:
             return None
         return helper_path(self.workspace.root, self.workspace.preset, self.problem)
 

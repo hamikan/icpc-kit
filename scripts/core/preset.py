@@ -47,6 +47,8 @@ class ProblemSpec:
     cases: str  # テストケースが入っているフォルダ（展開先からの相対パス）
     inputs: str  # 入力ファイルの glob パターン
     answer: str  # 想定解のファイル名の付け方（空なら .ans / .out を探す）
+    kit_judge: bool = False  # True ならキットの judges/<大会名>/<問題>.cpp（testlib 形式）で判定する
+    digits: int = 0  # judge = float のとき、小数点以下の桁数をちょうどこの数にするよう求める（0 なら確かめない）
 
 
 @dataclass(frozen=True)
@@ -169,12 +171,16 @@ def load_preset(root: Path, name: str) -> Preset:
         if error not in ERROR_MODES:
             raise KitError(f"{label}: error = {error} は使えません（{' / '.join(ERROR_MODES)}）")
 
+        # checker / interactive は、判定プログラムを書かなければキットの judges/<大会名>/<問題>.cpp を使う
         program: Optional[str] = None
+        kit_judge = False
         if judge in PROGRAM_KEYS:
-            key = PROGRAM_KEYS[judge]
-            program = _get(section, key, "").strip()
-            if not program:
-                raise KitError(f"{label}: judge = {judge} には {key}（判定プログラムのファイル名）が必要です")
+            program = _get(section, PROGRAM_KEYS[judge], "").strip() or None
+            kit_judge = program is None
+
+        digits = _number(value("digits", "0"), "digits", label, int)
+        if digits < 0:
+            raise KitError(f"{label}: digits は 0 以上にしてください")
 
         ac_exit_code = _number(
             _get(section, "ac_exit_code", str(DEFAULT_AC_EXIT_CODES.get(judge, 0))),
@@ -218,6 +224,8 @@ def load_preset(root: Path, name: str) -> Preset:
             cases=cases,
             inputs=inputs,
             answer=answer,
+            kit_judge=kit_judge,
+            digits=digits,
         )
 
     minutes = _number(contest.get("minutes", str(DEFAULT_MINUTES)), "minutes", where, int)
@@ -259,5 +267,6 @@ def describe_judge(spec: ProblemSpec) -> str:
         return ""
     if spec.judge == "float":
         eps = f"{spec.eps:g}".replace("e-0", "e-")
-        return f"小数（{ERROR_LABELS[spec.error]} {eps}）"
+        digits = f"、小数点以下{spec.digits}桁" if spec.digits else ""
+        return f"小数（{ERROR_LABELS[spec.error]} {eps}{digits}）"
     return JUDGE_LABELS[spec.judge]
