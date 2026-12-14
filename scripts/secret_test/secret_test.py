@@ -12,7 +12,7 @@ from core.build import compile_solution  # noqa: E402
 from core.common import KitError, fmt_clock, fmt_seconds, now, verdict_text  # noqa: E402
 from core.context import ProblemContext, problem_context  # noqa: E402
 from core.contest import add_submission  # noqa: E402
-from core.judge import collect_cases, judge_all, judge_case  # noqa: E402
+from core.judge import collect_cases_in, judge_all, judge_case  # noqa: E402
 from core.scoreboard import status_line  # noqa: E402
 
 
@@ -35,7 +35,7 @@ def show_text(label: str, data: bytes, limit: int = 2000) -> None:
 
 
 def run_single_case(context: ProblemContext, case_name: str, timeout: float) -> int:
-    cases = collect_cases(context.data_dir, context.spec.inputs)
+    cases = collect_cases_in(context.data_dirs, context.spec.inputs, context.spec.answer)
     names = {case_name, case_name.zfill(3), f"{context.problem}{case_name}"}
     wanted = [case for case in cases if case.name in names]
     if not wanted:
@@ -74,7 +74,7 @@ def secret_test(case_name: str, timeout_override: float) -> int:
     if case_name:
         return run_single_case(context, case_name, timeout)
 
-    cases = collect_cases(context.data_dir, spec.inputs)
+    cases = collect_cases_in(context.data_dirs, spec.inputs, spec.answer)
     if not cases:
         raise KitError(f"{problem} のテストデータが見つかりません（start をやり直してください）")
     result = judge_all(spec, context.problem_dir / "a.out", cases, context.helper, timeout, progress)

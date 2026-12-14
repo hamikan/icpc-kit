@@ -720,6 +720,22 @@ int main(int argc, char** argv) {
 }
 """.strip() + "\n"
 
+OUTPUT_VERDICT_CHECKER = """
+#include <stdio.h>
+int main(int argc, char** argv) {
+    if (argc < 4) return 0;
+    FILE* out = fopen(argv[2], "r");
+    FILE* ans = fopen(argv[3], "r");
+    long long x, y;
+    if (fscanf(out, "%lld", &x) == 1 && fscanf(ans, "%lld", &y) == 1 && x == y) {
+        printf("Judge's response: Yes\\n");
+    } else {
+        printf("Judge's response: No - Wrong Answer\\n");
+    }
+    return 0;
+}
+""".strip() + "\n"
+
 DEEP_RECURSION_SOLUTION = cpp(
     """
 #include <iostream>
@@ -1053,6 +1069,74 @@ class KitFlowTests(unittest.TestCase):
         self.assertIn("A: AC", sum_ok.stdout, sum_ok.stdout + sum_ok.stderr)
         self.assertIn("B: AC", checker_ok.stdout, checker_ok.stdout + checker_ok.stderr)
         self.assertIn("B: WA", checker_ng.stdout)
+
+    def test_checker_verdict_from_output_and_ignored_programs(self) -> None:
+        path = self.root / "data" / "verdict.zip"
+        with zipfile.ZipFile(path, "w") as archive:
+            archive.writestr("d/A.txt", "21\n")
+            archive.writestr("d/A_out.txt", "42\n")
+            # 古い JAG の判定プログラムのように、結果にかかわらず 0 で終わり、結果を画面に出す
+            archive.writestr("d/check.c", OUTPUT_VERDICT_CHECKER)
+            archive.writestr("d/unused.c", "int main(){return 0;}\n")
+        (self.root / "contests" / "verdict.ini").write_text(
+            "[contest]\n"
+            "directory = Contest/verdict\n"
+            f"sha256 = {kit_check_sha256(path)}\n"
+            "problems = A\n"
+            "ignore_programs = unused.c\n"
+            "[A]\n"
+            "cases = d\n"
+            "inputs = A.txt\n"
+            "answer = {stem}_out.txt\n"
+            "judge = checker\n"
+            "checker = check.c\n"
+            "checker_accept = (?im)^Judge's response: Yes\n",
+            encoding="utf-8",
+        )
+        started = self.run_kit("start", "verdict")
+        self.assertEqual(started.returncode, 0, started.stdout + started.stderr)
+        problem_dir = self.root / "Contest" / "verdict" / "A"
+        (problem_dir / "main.cpp").write_text(
+            cpp("#include <iostream>\nint main(){ long long n; std::cin >> n; std::cout << n * 2 << std::endl; }"),
+            encoding="utf-8",
+        )
+        ok = self.run_kit("st", cwd=problem_dir)
+        (problem_dir / "main.cpp").write_text(cpp("int main(){}"), encoding="utf-8")
+        ng = self.run_kit("st", cwd=problem_dir)
+
+        self.assertIn("A: AC", ok.stdout, ok.stdout + ok.stderr)
+        self.assertIn("A: WA", ng.stdout, ng.stdout + ng.stderr)
+
+    def test_extra_archive_adds_more_cases(self) -> None:
+        main_zip = self.root / "data" / "main.zip"
+        extra_zip = self.root / "data" / "extra.zip"
+        with zipfile.ZipFile(main_zip, "w") as archive:
+            archive.writestr("data/A.txt", "1 2\n")
+            archive.writestr("data/A.out.txt", "3\n")
+        with zipfile.ZipFile(extra_zip, "w") as archive:
+            archive.writestr("A_data/A.txt", "10 20\n")
+            archive.writestr("A_data/A.out.txt", "31\n")  # わざと違う答え：追加データも判定されていれば WA になる
+        (self.root / "contests" / "extra.ini").write_text(
+            "[contest]\n"
+            "directory = Contest/extra\n"
+            "archive = main.zip extra.zip\n"
+            f"sha256 = {kit_check_sha256(main_zip)} {kit_check_sha256(extra_zip)}\n"
+            "problems = A\n"
+            "[A]\n"
+            "cases = data A_data\n"
+            "inputs = A.txt\n"
+            "answer = {stem}.out.txt\n",
+            encoding="utf-8",
+        )
+        extra_zip.rename(self.root / "data" / "renamed.zip")  # 名前が違っても中身で見つける
+        started = self.run_kit("start", "extra")
+        self.assertEqual(started.returncode, 0, started.stdout + started.stderr)
+        problem_dir = self.root / "Contest" / "extra" / "A"
+        (problem_dir / "main.cpp").write_text(SUM_SOLUTION, encoding="utf-8")
+
+        result = self.run_kit("st", cwd=problem_dir)
+
+        self.assertIn("A: WA  ケース A_data/A", result.stdout, result.stdout + result.stderr)
 
     def test_nested_problem_zips_are_extracted(self) -> None:
         inner = io.BytesIO()

@@ -27,8 +27,10 @@ EXACT_SPEC = ProblemSpec(
     ac_exit_code=0,
     checker_args=(),
     checker_stdin=False,
+    checker_accept="",
     cases="",
     inputs="*.in",
+    answer="",
 )
 
 
