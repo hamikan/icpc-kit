@@ -3,10 +3,9 @@
 from __future__ import annotations
 
 import configparser
-import re
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, List, Tuple
 
 from .common import KitError
 
@@ -18,17 +17,18 @@ JUDGE_LABELS = {
     "checker": "チェッカー",
     "interactive": "インタラクティブ",
 }
+# checker / interactive は、キットの judges/<大会名>/<問題>.cpp（testlib 形式）で判定する
+PROGRAM_JUDGES = ("checker", "interactive")
 ERROR_MODES = ("either", "absolute", "relative")
 ERROR_LABELS = {"either": "絶対/相対誤差", "absolute": "絶対誤差", "relative": "相対誤差"}
-PROGRAM_KEYS = {"checker": "checker", "interactive": "interactor"}
-DEFAULT_AC_EXIT_CODES = {"checker": 0, "interactive": 42}
-CHECKER_ARG_TOKENS = ("{in}", "{out}", "{ans}", "{feedback}")
-DEFAULT_CHECKER_ARGS = "{in} {out} {ans}"
 DEFAULT_TIME_LIMIT = 2.0
 DEFAULT_EPS = 1e-6
 DEFAULT_MINUTES = 300
 DEFAULT_CASES = "{problem}"
 DEFAULT_INPUTS = "*.in"
+
+CONTEST_KEYS = {"title", "directory", "minutes", "archive", "url", "sha256", "statement", "problems", "note"}
+PROBLEM_KEYS = {"title", "judge", "time_limit", "eps", "error", "digits", "cases", "inputs", "answer"}
 
 
 @dataclass(frozen=True)
@@ -39,16 +39,14 @@ class ProblemSpec:
     time_limit: float
     eps: float
     error: str  # either / absolute / relative（judge = float のとき）
-    program: Optional[str]  # チェッカーまたはインタラクターのソースファイル名
-    ac_exit_code: int
-    checker_args: Tuple[str, ...]
-    checker_stdin: bool  # True なら解答の出力をチェッカーの標準入力に流す
-    checker_accept: str  # 空でなければ、判定プログラムの出力がこの正規表現に当てはまるときだけ AC（終了コードは見ない）
-    cases: str  # テストケースが入っているフォルダ（展開先からの相対パス）
+    digits: int  # judge = float のとき、小数点以下をちょうどこの桁数で出力するよう求める（0 なら確かめない）
+    cases: str  # テストケースが入っているフォルダ（展開先からの相対パス。空白区切りで複数）
     inputs: str  # 入力ファイルの glob パターン
     answer: str  # 想定解のファイル名の付け方（空なら .ans / .out を探す）
-    kit_judge: bool = False  # True ならキットの judges/<大会名>/<問題>.cpp（testlib 形式）で判定する
-    digits: int = 0  # judge = float のとき、小数点以下の桁数をちょうどこの数にするよう求める（0 なら確かめない）
+
+    @property
+    def uses_program(self) -> bool:
+        return self.judge in PROGRAM_JUDGES
 
 
 @dataclass(frozen=True)
@@ -68,7 +66,6 @@ class Preset:
     statement: str
     note: str
     problems: Dict[str, ProblemSpec]
-    ignore_programs: Tuple[str, ...] = ()  # zip に入っているが、どの問題でも使わない判定プログラム
 
     @property
     def archive(self) -> str:
@@ -114,6 +111,12 @@ def _relative_path(value: str, key: str, where: str) -> str:
     return value
 
 
+def _check_keys(section, allowed: set, where: str) -> None:
+    for key in section:
+        if key not in allowed:
+            raise KitError(f"{where}: {key} は使えない設定です（判定プログラムはキットの judges/ に置く決まりです）")
+
+
 def load_preset(root: Path, name: str) -> Preset:
     path = presets_dir(root) / f"{name}.ini"
     if not path.is_file():
@@ -132,6 +135,7 @@ def load_preset(root: Path, name: str) -> Preset:
     if not parser.has_section("contest"):
         raise KitError(f"{where}: [contest] がありません")
     contest = parser["contest"]
+    _check_keys(contest, CONTEST_KEYS, f"{where} [contest]")
 
     directory = contest.get("directory", "").strip()
     if not directory:
@@ -148,6 +152,8 @@ def load_preset(root: Path, name: str) -> Preset:
     for section in parser.sections():
         if section not in known_sections:
             raise KitError(f"{where}: [{section}] は problems にない問題です")
+        if section != "contest":
+            _check_keys(parser[section], PROBLEM_KEYS, f"{where} [{section}]")
 
     default = parser["default"] if parser.has_section("default") else None
     problems: Dict[str, ProblemSpec] = {}
@@ -170,38 +176,9 @@ def load_preset(root: Path, name: str) -> Preset:
         error = value("error", "either")
         if error not in ERROR_MODES:
             raise KitError(f"{label}: error = {error} は使えません（{' / '.join(ERROR_MODES)}）")
-
-        # checker / interactive は、判定プログラムを書かなければキットの judges/<大会名>/<問題>.cpp を使う
-        program: Optional[str] = None
-        kit_judge = False
-        if judge in PROGRAM_KEYS:
-            program = _get(section, PROGRAM_KEYS[judge], "").strip() or None
-            kit_judge = program is None
-
         digits = _number(value("digits", "0"), "digits", label, int)
         if digits < 0:
             raise KitError(f"{label}: digits は 0 以上にしてください")
-
-        ac_exit_code = _number(
-            _get(section, "ac_exit_code", str(DEFAULT_AC_EXIT_CODES.get(judge, 0))),
-            "ac_exit_code",
-            label,
-            int,
-        )
-
-        checker_args = tuple(_get(section, "checker_args", DEFAULT_CHECKER_ARGS).split())
-        for token in checker_args:
-            if token.startswith("{") and token not in CHECKER_ARG_TOKENS:
-                raise KitError(f"{label}: checker_args の {token} は使えません（{' '.join(CHECKER_ARG_TOKENS)}、またはそのまま渡す文字列）")
-        checker_stdin = _get(section, "checker_stdin", "").strip()
-        if checker_stdin not in ("", "out"):
-            raise KitError(f"{label}: checker_stdin に書けるのは out だけです")
-        checker_accept = value("checker_accept", "")
-        if checker_accept:
-            try:
-                re.compile(checker_accept)
-            except re.error as exc:
-                raise KitError(f"{label}: checker_accept の正規表現が正しくありません: {exc}") from exc
 
         cases = value("cases", DEFAULT_CASES).replace("{problem}", problem)
         for part in cases.split():
@@ -216,16 +193,10 @@ def load_preset(root: Path, name: str) -> Preset:
             time_limit=time_limit,
             eps=eps,
             error=error,
-            program=program,
-            ac_exit_code=ac_exit_code,
-            checker_args=checker_args,
-            checker_stdin=checker_stdin == "out",
-            checker_accept=checker_accept,
+            digits=digits,
             cases=cases,
             inputs=inputs,
             answer=answer,
-            kit_judge=kit_judge,
-            digits=digits,
         )
 
     minutes = _number(contest.get("minutes", str(DEFAULT_MINUTES)), "minutes", where, int)
@@ -237,7 +208,7 @@ def load_preset(root: Path, name: str) -> Preset:
     urls = contest.get("url", "").split()
     digests = contest.get("sha256", "").lower().split()
     count = max(len(archives), len(urls), len(digests))
-    for key, values in (("archive", archives), ("url", urls), ("sha256", digests)):
+    for values in (archives, urls, digests):
         if values and len(values) != count:
             raise KitError(f"{where}: archive / url / sha256 の数をそろえてください")
     sources = tuple(
@@ -258,7 +229,6 @@ def load_preset(root: Path, name: str) -> Preset:
         statement=contest.get("statement", "").strip(),
         note=contest.get("note", "").strip(),
         problems=problems,
-        ignore_programs=tuple(contest.get("ignore_programs", "").split()),
     )
 
 

@@ -566,7 +566,6 @@ class PresetTests(unittest.TestCase):
             "time_limit = 6\n"
             "[C]\n"
             "judge = interactive\n"
-            "interactor = interactor.cc\n"
         )
 
         preset = kit_preset.load_preset(self.root, "demo")
@@ -581,22 +580,26 @@ class PresetTests(unittest.TestCase):
         self.assertEqual(preset.problems["B"].judge, "float")
         self.assertEqual(preset.problems["B"].eps, 1e-9)
         self.assertEqual(preset.problems["B"].time_limit, 6.0)
-        self.assertEqual(preset.problems["C"].program, "interactor.cc")
-        self.assertEqual(preset.problems["C"].ac_exit_code, 42)
+        self.assertTrue(preset.problems["C"].uses_program)
+        self.assertFalse(preset.problems["B"].uses_program)
 
     def test_rejects_unknown_judge(self) -> None:
         self.write("[contest]\ndirectory = X\nproblems = A\n[A]\njudge = special\n")
         with self.assertRaisesRegex(KitError, "judge = special"):
             kit_preset.load_preset(self.root, "demo")
 
-    def test_judge_without_program_uses_kit_judge(self) -> None:
-        self.write("[contest]\ndirectory = X\nproblems = A B\n[A]\njudge = interactive\n[B]\njudge = float\ndigits = 3\n")
+    def test_digits_setting(self) -> None:
+        self.write("[contest]\ndirectory = X\nproblems = A\n[A]\njudge = float\ndigits = 3\n")
 
         preset = kit_preset.load_preset(self.root, "demo")
 
-        self.assertTrue(preset.problems["A"].kit_judge)
-        self.assertIsNone(preset.problems["A"].program)
-        self.assertEqual(preset.problems["B"].digits, 3)
+        self.assertEqual(preset.problems["A"].digits, 3)
+
+    def test_rejects_old_judge_program_keys(self) -> None:
+        # 配布された判定プログラムを指定する古い書き方は使えない（キットの judges/ に置く決まり）
+        self.write("[contest]\ndirectory = X\nproblems = A\n[A]\njudge = checker\nchecker = check.cpp\n")
+        with self.assertRaisesRegex(KitError, "checker は使えない設定です"):
+            kit_preset.load_preset(self.root, "demo")
 
     def test_rejects_section_not_in_problems(self) -> None:
         self.write("[contest]\ndirectory = X\nproblems = A\n[Z]\ntime_limit = 2\n")
@@ -633,6 +636,13 @@ class CompareTests(unittest.TestCase):
         self.assertFalse(kit_judge.same_float(b"0.3333 7", b"0.33333333 7", 1e-3, "absolute", 3))
         self.assertFalse(kit_judge.same_float(b"0.33 7", b"0.33333333 7", 1e-2, "absolute", 3))
         self.assertTrue(kit_judge.same_float(b"-1.500", b"-1.5", 1e-6, "either", 3))
+
+    def test_float_error_exactly_at_the_limit_is_accepted(self) -> None:
+        # 2 進の小数で計算すると 0.1 + 0.2 != 0.3 のようにずれるが、10 進で正確に比べる
+        self.assertTrue(kit_judge.same_float(b"0.30001", b"0.30000", 1e-5, "absolute"))
+        self.assertTrue(kit_judge.same_float(b"1000000.000001", b"1000000", 1e-6, "absolute"))
+        self.assertFalse(kit_judge.same_float(b"1000000.0000011", b"1000000", 1e-6, "absolute"))
+        self.assertFalse(kit_judge.same_float(b"1_0", b"10", 1e-6, "absolute"))
 
     def test_float_accepts_absolute_or_relative_error(self) -> None:
         self.assertTrue(kit_judge.same_float(b"0.3333333\n", b"0.3333333333\n", 1e-6))
@@ -686,66 +696,7 @@ int main() { long long a, b; std::cin >> a >> b; std::cout << a + b << std::endl
 """
 )
 
-CHECKER_SOURCE = cpp(
-    """
-#include <fstream>
-int main(int argc, char** argv) {
-    if (argc < 4) return 2;
-    std::ifstream in(argv[1]), out(argv[2]);
-    long long n, a, b;
-    in >> n;
-    if (!(out >> a >> b)) return 1;
-    return a + b == n ? 0 : 1;
-}
-"""
-)
-
-INTERACTOR_SOURCE = cpp(
-    """
-#include <cstdio>
-#include <fstream>
-#include <iostream>
-int main(int argc, char** argv) {
-    if (argc < 4) return 2;
-    std::ifstream in(argv[1]);
-    long long x;
-    in >> x;
-    std::cout << x << std::endl;
-    long long y;
-    if (!(std::cin >> y)) return 43;
-    return y == x + 1 ? 42 : 43;
-}
-"""
-)
-
-C_DOMJUDGE_CHECKER = """
-#include <stdio.h>
-int main(int argc, char** argv) {
-    if (argc < 4) return 2;
-    FILE* in = fopen(argv[1], "r");
-    long long n, x;
-    if (fscanf(in, "%lld", &n) != 1) return 2;
-    if (scanf("%lld", &x) != 1) return 43;
-    return x == n * 2 ? 42 : 43;
-}
-""".strip() + "\n"
-
-OUTPUT_VERDICT_CHECKER = """
-#include <stdio.h>
-int main(int argc, char** argv) {
-    if (argc < 4) return 0;
-    FILE* out = fopen(argv[2], "r");
-    FILE* ans = fopen(argv[3], "r");
-    long long x, y;
-    if (fscanf(out, "%lld", &x) == 1 && fscanf(ans, "%lld", &y) == 1 && x == y) {
-        printf("Judge's response: Yes\\n");
-    } else {
-        printf("Judge's response: No - Wrong Answer\\n");
-    }
-    return 0;
-}
-""".strip() + "\n"
-
+# キットの判定プログラム（testlib 形式）
 KIT_CHECKER = cpp(
     """
 #include "testlib.h"
@@ -769,6 +720,19 @@ int main(int argc, char* argv[]) {
     std::cout << x << std::endl;
     long long y = ouf.readLong();
     if (y != x + 1) quitf(_wa, "expected %lld", x + 1);
+    quitf(_ok, "ok");
+}
+"""
+)
+
+KIT_DOUBLE_CHECKER = cpp(
+    """
+#include "testlib.h"
+int main(int argc, char* argv[]) {
+    registerTestlibCmd(argc, argv);
+    long long n = inf.readLong();
+    long long x = ouf.readLong();
+    if (x != 2 * n) quitf(_wa, "not doubled");
     quitf(_ok, "ok");
 }
 """
@@ -814,17 +778,22 @@ class KitFlowTests(unittest.TestCase):
             "judgedata/B/001.ans": "0.3333333333\n",
             "judgedata/C/001.in": "4\n",
             "judgedata/C/001.ans": "2 2\n",
-            "judgedata/C/checker.cpp": CHECKER_SOURCE,
             "judgedata/D/001.in": "5\n",
             "judgedata/D/001.ans": "6\n",
-            "judgedata/D/interactor.cpp": INTERACTOR_SOURCE,
         }
         self.write_zip(self.files)
+        self.write_judge("demo", "C", KIT_CHECKER)
+        self.write_judge("demo", "D", KIT_INTERACTOR)
         self.write_preset()
         self.workspace = self.root / "Contest" / "demo"
 
     def tearDown(self) -> None:
         self.tmp.cleanup()
+
+    def write_judge(self, contest: str, problem: str, source: str) -> None:
+        directory = self.root / "judges" / contest
+        directory.mkdir(parents=True, exist_ok=True)
+        (directory / f"{problem}.cpp").write_text(source, encoding="utf-8")
 
     def write_zip(self, files) -> None:
         with zipfile.ZipFile(self.root / "data" / "demo.zip", "w") as archive:
@@ -848,10 +817,8 @@ class KitFlowTests(unittest.TestCase):
             "judge = float\n"
             "[C]\n"
             "judge = checker\n"
-            "checker = checker.cpp\n"
             "[D]\n"
-            "judge = interactive\n"
-            "interactor = interactor.cpp\n" + extra,
+            "judge = interactive\n" + extra,
             encoding="utf-8",
         )
 
@@ -944,8 +911,9 @@ class KitFlowTests(unittest.TestCase):
         )
 
         self.assertIn("B: AC", float_ok.stdout)
-        self.assertIn("C: AC", checker_ok.stdout)
+        self.assertIn("C: AC", checker_ok.stdout, checker_ok.stdout + checker_ok.stderr)
         self.assertIn("C: WA", checker_ng.stdout)
+        self.assertIn("sum is 2", checker_ng.stdout)
         self.assertIn("D: AC", interactive_ok.stdout)
         self.assertIn("D: WA", interactive_ng.stdout)
 
@@ -1004,25 +972,37 @@ class KitFlowTests(unittest.TestCase):
         self.assertIn("start で作ったフォルダではない", result.stderr)
         self.assertEqual((self.workspace / "A" / "main.cpp").read_text(encoding="utf-8"), "mine\n")
 
-    def test_start_stops_when_settings_do_not_match_zip(self) -> None:
-        self.write_preset(extra="[A]\njudge = checker\nchecker = missing.cpp\n")
+    def test_start_stops_when_judge_program_is_missing(self) -> None:
+        (self.root / "judges" / "demo" / "C.cpp").unlink()
 
         result = self.run_kit("start", "demo")
 
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn("A: 設定では「チェッカー」ですが", result.stderr)
+        self.assertIn("C: 判定プログラム judges/demo/C.cpp がありません", result.stderr)
         self.assertFalse(self.workspace.exists())
 
-    def test_start_detects_judge_program_in_exact_problem(self) -> None:
+    def test_distributed_judge_programs_in_data_are_ignored(self) -> None:
         files = dict(self.files)
-        files["judgedata/A/output_checker.cc"] = CHECKER_SOURCE
+        files["judgedata/A/output_checker.cc"] = "this is not even C++\n"
+        files["judgedata/C/validator.jar"] = "not a jar\n"
         self.write_zip(files)
         self.write_preset()
+        start = self.start_contest()
 
-        result = self.run_kit("start", "demo")
+        result = self.run_kit("st", cwd=self.solve("A", SUM_SOLUTION), at=start + timedelta(minutes=1))
 
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("output_checker.cc が入っていますが、設定ではどの問題にも使われていません", result.stderr)
+        self.assertIn("A: AC", result.stdout, result.stdout + result.stderr)
+
+    def test_judge_is_rebuilt_when_its_source_changes(self) -> None:
+        start = self.start_contest()
+        directory = self.solve("C", cpp("#include <cstdio>\nint main(){ std::printf(\"1 3\\n\"); }"))
+        before = self.run_kit("st", cwd=directory, at=start + timedelta(minutes=1))
+        # 判定を「和が n + 1 なら正解」に変えると、同じ出力（和 4）が WA になる
+        self.write_judge("demo", "C", KIT_CHECKER.replace("if (a + b != n)", "if (a + b != n + 1)"))
+        after = self.run_kit("st", cwd=directory, at=start + timedelta(minutes=2))
+
+        self.assertIn("C: AC", before.stdout, before.stdout + before.stderr)
+        self.assertIn("C: WA", after.stdout, after.stdout + after.stderr)
 
     def test_start_rejects_zip_with_different_checksum(self) -> None:
         self.write_preset(sha256="0" * 64)
@@ -1050,7 +1030,7 @@ class KitFlowTests(unittest.TestCase):
         self.assertTrue((self.workspace / "A" / "main.cpp").is_file())
         self.assertIn("○  demo", listing.stdout)
 
-    def test_tar_gz_with_flat_layout_and_domjudge_style_c_checker(self) -> None:
+    def test_tar_gz_with_flat_layout_and_extensionless_inputs(self) -> None:
         import io
         import tarfile
 
@@ -1061,7 +1041,6 @@ class KitFlowTests(unittest.TestCase):
             "data/A2.ans": "8\n",
             "data/B1": "21\n",
             "data/B1.ans": "42\n",
-            "data/check.c": C_DOMJUDGE_CHECKER,
         }
         path = self.root / "data" / "flat.tar.gz"
         with tarfile.open(path, "w:gz") as archive:
@@ -1081,13 +1060,10 @@ class KitFlowTests(unittest.TestCase):
             "cases = data\n"
             "inputs = {problem}[0-9]*\n"
             "[B]\n"
-            "judge = checker\n"
-            "checker = check.c\n"
-            "checker_args = {in} {ans} {feedback}\n"
-            "checker_stdin = out\n"
-            "ac_exit_code = 42\n",
+            "judge = checker\n",
             encoding="utf-8",
         )
+        self.write_judge("flat", "B", KIT_DOUBLE_CHECKER)
         started = self.run_kit("start", "flat")
         self.assertEqual(started.returncode, 0, started.stdout + started.stderr)
         workspace = self.root / "Contest" / "flat"
@@ -1108,82 +1084,31 @@ class KitFlowTests(unittest.TestCase):
         self.assertIn("B: AC", checker_ok.stdout, checker_ok.stdout + checker_ok.stderr)
         self.assertIn("B: WA", checker_ng.stdout)
 
-    def test_checker_verdict_from_output_and_ignored_programs(self) -> None:
-        path = self.root / "data" / "verdict.zip"
+    def test_answer_template_and_txt_inputs(self) -> None:
+        path = self.root / "data" / "txt.zip"
         with zipfile.ZipFile(path, "w") as archive:
-            archive.writestr("d/A.txt", "21\n")
+            archive.writestr("d/A.txt", "21 21\n")
             archive.writestr("d/A_out.txt", "42\n")
-            # 古い JAG の判定プログラムのように、結果にかかわらず 0 で終わり、結果を画面に出す
-            archive.writestr("d/check.c", OUTPUT_VERDICT_CHECKER)
-            archive.writestr("d/unused.c", "int main(){return 0;}\n")
-        (self.root / "contests" / "verdict.ini").write_text(
+            archive.writestr("d/README.txt", "this is not an input\n")
+        (self.root / "contests" / "txt.ini").write_text(
             "[contest]\n"
-            "directory = Contest/verdict\n"
+            "directory = Contest/txt\n"
             f"sha256 = {kit_check_sha256(path)}\n"
             "problems = A\n"
-            "ignore_programs = unused.c\n"
             "[A]\n"
             "cases = d\n"
             "inputs = A.txt\n"
-            "answer = {stem}_out.txt\n"
-            "judge = checker\n"
-            "checker = check.c\n"
-            "checker_accept = (?im)^Judge's response: Yes\n",
+            "answer = {stem}_out.txt\n",
             encoding="utf-8",
         )
-        started = self.run_kit("start", "verdict")
+        started = self.run_kit("start", "txt")
         self.assertEqual(started.returncode, 0, started.stdout + started.stderr)
-        problem_dir = self.root / "Contest" / "verdict" / "A"
-        (problem_dir / "main.cpp").write_text(
-            cpp("#include <iostream>\nint main(){ long long n; std::cin >> n; std::cout << n * 2 << std::endl; }"),
-            encoding="utf-8",
-        )
-        ok = self.run_kit("st", cwd=problem_dir)
-        (problem_dir / "main.cpp").write_text(cpp("int main(){}"), encoding="utf-8")
-        ng = self.run_kit("st", cwd=problem_dir)
+        problem_dir = self.root / "Contest" / "txt" / "A"
+        (problem_dir / "main.cpp").write_text(SUM_SOLUTION, encoding="utf-8")
 
-        self.assertIn("A: AC", ok.stdout, ok.stdout + ok.stderr)
-        self.assertIn("A: WA", ng.stdout, ng.stdout + ng.stderr)
+        result = self.run_kit("st", cwd=problem_dir)
 
-    def test_kit_judges_in_testlib_style(self) -> None:
-        # [C] [D] から判定プログラムの指定を外すと、キットの judges/demo/C.cpp・D.cpp を使う
-        ini = self.root / "contests" / "demo.ini"
-        text = (
-            ini.read_text(encoding="utf-8")
-            .replace("checker = checker.cpp\n", "")
-            .replace("interactor = interactor.cpp\n", "")
-            .replace("problems = A B C D\n", "problems = A B C D\nignore_programs = checker.cpp interactor.cpp\n")
-        )
-        ini.write_text(text, encoding="utf-8")
-        judges = self.root / "judges" / "demo"
-        judges.mkdir(parents=True)
-        (judges / "C.cpp").write_text(KIT_CHECKER, encoding="utf-8")
-        (judges / "D.cpp").write_text(KIT_INTERACTOR, encoding="utf-8")
-
-        start = self.start_contest()
-        at = start + timedelta(minutes=1)
-        checker_ok = self.run_kit(
-            "st", cwd=self.solve("C", cpp("#include <cstdio>\nint main(){ std::printf(\"1 3\\n\"); }")), at=at
-        )
-        checker_ng = self.run_kit(
-            "st", cwd=self.solve("C", cpp("#include <cstdio>\nint main(){ std::printf(\"1 1\\n\"); }")), at=at
-        )
-        interactive_ok = self.run_kit(
-            "st",
-            cwd=self.solve("D", cpp("#include <iostream>\nint main(){ long long x; std::cin >> x; std::cout << x + 1 << std::endl; }")),
-            at=at,
-        )
-        interactive_ng = self.run_kit(
-            "st",
-            cwd=self.solve("D", cpp("#include <iostream>\nint main(){ long long x; std::cin >> x; std::cout << x << std::endl; }")),
-            at=at,
-        )
-
-        self.assertIn("C: AC", checker_ok.stdout, checker_ok.stdout + checker_ok.stderr)
-        self.assertIn("C: WA", checker_ng.stdout)
-        self.assertIn("sum is 2", checker_ng.stdout)
-        self.assertIn("D: AC", interactive_ok.stdout, interactive_ok.stdout + interactive_ok.stderr)
-        self.assertIn("D: WA", interactive_ng.stdout)
+        self.assertIn("A: AC", result.stdout, result.stdout + result.stderr)
 
     def test_extra_archive_adds_more_cases(self) -> None:
         main_zip = self.root / "data" / "main.zip"
