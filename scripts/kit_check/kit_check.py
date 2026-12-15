@@ -962,6 +962,70 @@ class KitFlowTests(unittest.TestCase):
         self.assertIn("前回", board.stdout)
         self.assertIn("AC 0:12", board.stdout)
 
+    def test_archive_keeps_only_problems_whose_main_cpp_was_written(self) -> None:
+        start = self.start_contest()
+        self.solve("A", SUM_SOLUTION)
+        self.run_kit("st", cwd=self.workspace / "A", at=start + timedelta(minutes=12))
+        self.solve("C", "// 途中まで\n")  # 書いたが提出していない
+        (self.workspace / "B" / "test" / "sample-1.in").write_text("3\n", encoding="utf-8")  # サンプルだけ貼った
+
+        restarted = self.run_kit("start", "demo", at=start + timedelta(hours=2))
+
+        self.assertEqual(restarted.returncode, 0, restarted.stdout + restarted.stderr)
+        self.assertIn("main.cpp を書いた問題だけです: A C", restarted.stdout)
+        (archived,) = (self.root / "archive" / "demo").iterdir()
+        self.assertEqual(sorted(path.name for path in archived.iterdir()), [".contest", "A", "C"])
+        self.assertEqual((archived / "C" / "main.cpp").read_text(encoding="utf-8"), "// 途中まで\n")
+        for problem in "ABCD":
+            self.assertTrue((self.workspace / problem / "main.cpp").is_file())
+
+    def test_archive_recognizes_other_templates_and_keeps_the_record(self) -> None:
+        first = self.run_kit("start", "demo", "-t", "2")
+        self.assertEqual(first.returncode, 0, first.stdout + first.stderr)
+        record = json.loads((self.workspace / ".contest" / "record.json").read_text(encoding="utf-8"))
+        start = datetime.fromisoformat(record["start"])
+
+        restarted = self.run_kit("start", "demo", at=start + timedelta(hours=2))
+        board = self.run_kit("ct", cwd=self.workspace, at=start + timedelta(hours=2, minutes=1))
+
+        self.assertEqual(restarted.returncode, 0, restarted.stdout + restarted.stderr)
+        self.assertIn("main.cpp を書いた問題だけです: なし", restarted.stdout)
+        (archived,) = (self.root / "archive" / "demo").iterdir()
+        self.assertEqual([path.name for path in archived.iterdir()], [".contest"])
+        self.assertIn("2回目", board.stdout)
+
+    def test_ct_inside_archived_attempt_counts_only_earlier_attempts(self) -> None:
+        first = self.start_contest()
+        directory = self.solve("A", SUM_SOLUTION)
+        self.run_kit("st", cwd=directory, at=first + timedelta(minutes=12))
+        second = first + timedelta(hours=6)
+        self.assertEqual(self.run_kit("start", "demo", at=second).returncode, 0)
+        directory = self.solve("A", SUM_SOLUTION)
+        self.run_kit("st", cwd=directory, at=second + timedelta(minutes=20))
+        third = second + timedelta(hours=6)
+        self.assertEqual(self.run_kit("start", "demo", at=third).returncode, 0)
+
+        oldest, middle = sorted((self.root / "archive" / "demo").iterdir())
+        now = third + timedelta(minutes=1)
+        oldest_board = self.run_kit("ct", cwd=oldest / "A", at=now)
+        middle_board = self.run_kit("ct", cwd=middle, at=now)
+        latest_board = self.run_kit("ct", cwd=self.workspace, at=now)
+
+        self.assertEqual(oldest_board.returncode, 0, oldest_board.stdout + oldest_board.stderr)
+        self.assertIn("1回目", oldest_board.stdout)
+        self.assertNotIn("前回", oldest_board.stdout)
+        self.assertIn("AC 0:12", oldest_board.stdout)
+        self.assertNotIn("AC 0:20", oldest_board.stdout)
+
+        self.assertIn("2回目", middle_board.stdout)
+        self.assertIn(f"前回（{first:%m/%d}）", middle_board.stdout)
+        self.assertIn("A     AC 0:20  AC 0:12", middle_board.stdout)
+
+        self.assertIn("3回目", latest_board.stdout)
+        self.assertIn(f"前回（{second:%m/%d}）", latest_board.stdout)
+        self.assertIn("AC 0:20", latest_board.stdout)
+        self.assertNotIn("AC 0:12", latest_board.stdout)
+
     def test_start_leaves_foreign_directory_alone(self) -> None:
         (self.workspace / "A").mkdir(parents=True)
         (self.workspace / "A" / "main.cpp").write_text("mine\n", encoding="utf-8")

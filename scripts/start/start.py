@@ -11,7 +11,16 @@ from typing import Optional
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from core.common import KitError, fmt_clock, kit_root, now, pad  # noqa: E402
-from core.contest import Record, archive_workspace, load_record, record_path, save_record, totals  # noqa: E402
+from core.contest import (  # noqa: E402
+    Record,
+    archive_workspace,
+    load_record,
+    record_path,
+    save_record,
+    template_sources,
+    totals,
+    untouched_problems,
+)
 from core.data import build_judges, find_archive, prepare_data, validate_data  # noqa: E402
 from core.preset import Preset, available_presets, describe_judge, load_preset  # noqa: E402
 
@@ -54,9 +63,16 @@ def previous_record(preset: Preset, workspace: Path, assume_yes: bool) -> Option
 
 
 def archive_previous(root: Path, preset: Preset, workspace: Path, record: Record) -> None:
-    solved, _ = totals(record, list(preset.problems))
+    problems = list(preset.problems)
+    solved, _ = totals(record, problems)
+    untouched = untouched_problems(workspace, problems, template_sources(root))
     destination = archive_workspace(root, workspace, record)
+    # main.cpp を書いていない問題はテンプレートの写しなので、archive には残さない
+    for problem in untouched:
+        shutil.rmtree(destination / problem)
+    written = [problem for problem in problems if problem not in untouched]
     print(f"前回（{record.start:%Y-%m-%d %H:%M} 開始、{solved}完）を {destination.relative_to(root)} に移しました")
+    print(f"  残したのは main.cpp を書いた問題だけです: {' '.join(written) if written else 'なし'}")
 
 
 def create_workspace(root: Path, preset: Preset, workspace: Path, template: Path) -> None:

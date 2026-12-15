@@ -7,7 +7,7 @@ import shutil
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from pathlib import Path
-from typing import List, Optional, Tuple
+from typing import List, Optional, Set, Tuple
 
 from .common import KitError
 
@@ -167,6 +167,21 @@ def archive_workspace(root: Path, workspace: Path, record: Record) -> Path:
         suffix += 1
     shutil.move(str(workspace), str(destination))
     return destination
+
+
+def template_sources(root: Path) -> Set[bytes]:
+    """template/ にある main.cpp の中身（どのテンプレートで start したかは記録していないので、全部と比べる）。"""
+    return {path.read_bytes() for path in (root / "template").glob("*/main.cpp")}
+
+
+def untouched_problems(workspace: Path, problems: List[str], templates: Set[bytes]) -> List[str]:
+    """main.cpp がテンプレートのまま（一度も書いていない）問題。"""
+    untouched: List[str] = []
+    for problem in problems:
+        source = workspace / problem / "main.cpp"
+        if source.is_file() and source.read_bytes() in templates:
+            untouched.append(problem)
+    return untouched
 
 
 def archived_records(root: Path, contest: str) -> List[Record]:
