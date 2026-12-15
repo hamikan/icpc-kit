@@ -12,7 +12,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from core.common import KitError, fmt_clock, kit_root, now, pad  # noqa: E402
 from core.contest import Record, archive_workspace, load_record, record_path, save_record, totals  # noqa: E402
-from core.data import build_helpers, find_archive, prepare_data, validate_data  # noqa: E402
+from core.data import build_judges, find_archive, prepare_data, validate_data  # noqa: E402
 from core.preset import Preset, available_presets, describe_judge, load_preset  # noqa: E402
 
 
@@ -118,7 +118,7 @@ def start(name: str, template_id: str, assume_yes: bool) -> int:
         lines = [f"contests/{name}.ini とジャッジデータの中身が合いません。作業フォルダは作っていません。"]
         lines += [f"  - {error}" for error in errors]
         raise KitError("\n".join(lines))
-    build_helpers(root, preset)
+    build_judges(root, preset)
 
     if previous is not None:
         archive_previous(root, preset, workspace, previous)

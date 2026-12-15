@@ -47,7 +47,7 @@ def pad(text: str, width: int) -> str:
     return text + " " * max(0, width - display_width(text))
 
 
-VERDICT_COLORS = {"AC": "32", "WA": "31", "TLE": "33", "RE": "35", "CE": "36"}
+VERDICT_COLORS = {"AC": "32", "WA": "31", "TLE": "33", "RE": "35", "CE": "36", "JE": "41"}
 
 
 def color(text: str, code: str) -> str:

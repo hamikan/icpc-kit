@@ -142,7 +142,7 @@ def problem_status(record: Record, problem: str) -> ProblemStatus:
         if submission.verdict == "AC":
             solved = True
             ac_seconds = submission.seconds
-        elif submission.verdict != "CE":
+        elif submission.verdict not in ("CE", "JE"):  # JE は判定プログラムの不具合なのでペナルティにしない
             rejected += 1
     return ProblemStatus(problem, solved, ac_seconds, rejected, attempts, after_ac)
 

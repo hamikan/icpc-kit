@@ -41,7 +41,7 @@ def run_single_case(context: ProblemContext, case_name: str, timeout: float) -> 
     if not wanted:
         raise KitError(f"{context.problem} にケース {case_name} はありません")
     case = wanted[0]
-    result = judge_case(context.spec, context.problem_dir / "a.out", case, context.helper, timeout, verbose=True)
+    result = judge_case(context.spec, context.problem_dir / "a.out", case, context.judge, timeout, verbose=True)
     if context.spec.judge != "interactive":
         show_text("あなたの出力", result.output)
         if context.spec.judge != "checker":
@@ -77,7 +77,7 @@ def secret_test(case_name: str, timeout_override: float) -> int:
     cases = collect_cases_in(context.data_dirs, spec.inputs, spec.answer)
     if not cases:
         raise KitError(f"{problem} のテストデータが見つかりません（start をやり直してください）")
-    result = judge_all(spec, context.problem_dir / "a.out", cases, context.helper, timeout, progress)
+    result = judge_all(spec, context.problem_dir / "a.out", cases, context.judge, timeout, progress)
     clear_progress()
 
     current = now()

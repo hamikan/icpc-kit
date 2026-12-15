@@ -2,14 +2,15 @@
 
 from __future__ import annotations
 
-import math
+import re
+from decimal import Decimal
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, List, Optional
 
 from .data import answer_for, input_files
 from .preset import ProblemSpec
-from .run import run_checker, run_interactive, run_with_retry
+from .run import run_testlib_checker, run_testlib_interactor, run_with_retry
 
 
 @dataclass(frozen=True)
@@ -41,22 +42,43 @@ def same_exact(output: bytes, expected: bytes) -> bool:
     return output.split() == expected.split()
 
 
-def same_float(output: bytes, expected: bytes, eps: float, error: str = "either") -> bool:
+# 数として読むトークン（1_0 のような書き方や nan・inf は数として扱わない）
+NUMBER = re.compile(rb"^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$")
+
+
+def as_decimal(token: bytes) -> Optional[Decimal]:
+    if not NUMBER.match(token):
+        return None
+    return Decimal(token.decode("ascii"))
+
+
+def has_digits(token: bytes, digits: int) -> bool:
+    """小数点以下がちょうど digits 桁か。"""
+    text = token.decode("ascii", errors="replace").lstrip("+-")
+    if "." not in text:
+        return False
+    whole, fraction = text.split(".", 1)
+    return whole.isdigit() and fraction.isdigit() and len(fraction) == digits
+
+
+def same_float(output: bytes, expected: bytes, eps: float, error: str = "either", digits: int = 0) -> bool:
+    """誤差つきで比べる。誤差がちょうど eps のときも正解になるよう、10進数で正確に計算する。"""
     got, want = output.split(), expected.split()
     if len(got) != len(want):
         return False
+    limit = Decimal(repr(eps))
     for x, y in zip(got, want):
+        if digits and b"." in y and NUMBER.match(y) and not has_digits(x, digits):
+            return False
         if x == y:
             continue
-        try:
-            fx, fy = float(x), float(y)
-        except ValueError:
+        wanted = as_decimal(y)
+        actual = as_decimal(x)
+        if actual is None or wanted is None:
             return False
-        if not math.isfinite(fx):
-            return False
-        diff = abs(fx - fy)
-        absolute_ok = diff <= eps
-        relative_ok = diff <= eps * abs(fy)
+        diff = abs(actual - wanted)
+        absolute_ok = diff <= limit
+        relative_ok = diff <= limit * abs(wanted)
         if error == "absolute" and absolute_ok:
             continue
         if error == "relative" and relative_ok:
@@ -71,15 +93,14 @@ def judge_case(
     spec: ProblemSpec,
     executable: Path,
     case: Case,
-    helper: Optional[Path],
+    judge: Optional[Path],
     timeout: float,
     verbose: bool = False,
 ) -> CaseResult:
+    """1ケースを判定する。judge は checker / interactive のときのキットの判定プログラム。"""
     if spec.judge == "interactive":
-        assert helper is not None
-        result = run_interactive(
-            executable, helper, case.input_path, case.answer_path, timeout, spec.ac_exit_code, verbose
-        )
+        assert judge is not None
+        result = run_testlib_interactor(executable, judge, case.input_path, case.answer_path, timeout, verbose)
         return CaseResult(case, result.verdict, result.elapsed, result.message, b"")
 
     run = run_with_retry(executable, case.input_path, timeout)
@@ -89,22 +110,13 @@ def judge_case(
         return CaseResult(case, "RE", run.elapsed, f"終了コード {run.returncode}", run.output)
 
     if spec.judge == "checker":
-        assert helper is not None
-        ok, message = run_checker(
-            helper,
-            case.input_path,
-            run.output,
-            case.answer_path,
-            spec.ac_exit_code,
-            spec.checker_args,
-            spec.checker_stdin,
-            spec.checker_accept,
-        )
-        return CaseResult(case, "AC" if ok else "WA", run.elapsed, "" if ok else message, run.output)
+        assert judge is not None
+        verdict, message = run_testlib_checker(judge, case.input_path, run.output, case.answer_path)
+        return CaseResult(case, verdict, run.elapsed, "" if verdict == "AC" else message, run.output)
 
     expected = case.answer_path.read_bytes()
     if spec.judge == "float":
-        ok = same_float(run.output, expected, spec.eps, spec.error)
+        ok = same_float(run.output, expected, spec.eps, spec.error, spec.digits)
     else:
         ok = same_exact(run.output, expected)
     return CaseResult(case, "AC" if ok else "WA", run.elapsed, "", run.output)
@@ -114,7 +126,7 @@ def judge_all(
     spec: ProblemSpec,
     executable: Path,
     cases: List[Case],
-    helper: Optional[Path],
+    judge: Optional[Path],
     timeout: float,
     progress: Optional[Callable[[int, int], None]] = None,
 ) -> JudgeResult:
@@ -123,7 +135,7 @@ def judge_all(
     for index, case in enumerate(cases):
         if progress is not None:
             progress(index + 1, len(cases))
-        result = judge_case(spec, executable, case, helper, timeout)
+        result = judge_case(spec, executable, case, judge, timeout)
         max_elapsed = max(max_elapsed, result.elapsed)
         if result.verdict != "AC":
             return JudgeResult(result.verdict, result, index, len(cases), max_elapsed)

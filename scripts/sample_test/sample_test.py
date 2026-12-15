@@ -23,11 +23,7 @@ EXACT_SPEC = ProblemSpec(
     time_limit=DEFAULT_TIME_LIMIT,
     eps=0.0,
     error="either",
-    program=None,
-    ac_exit_code=0,
-    checker_args=(),
-    checker_stdin=False,
-    checker_accept="",
+    digits=0,
     cases="",
     inputs="*.in",
     answer="",
@@ -57,11 +53,11 @@ def show_block(label: str, data: bytes) -> None:
 def sample_test(timeout_override: float) -> int:
     cwd = Path.cwd()
     spec = EXACT_SPEC
-    helper: Optional[Path] = None
+    judge: Optional[Path] = None
     root = kit_root()
     try:
         context = problem_context(cwd)
-        spec, helper, root = context.spec, context.helper, context.workspace.root
+        spec, judge, root = context.spec, context.judge, context.workspace.root
     except KitError:
         pass  # コンテストのフォルダの外では、空白区切りの完全一致で比べる
     timeout = timeout_override if timeout_override > 0 else spec.time_limit
@@ -79,7 +75,7 @@ def sample_test(timeout_override: float) -> int:
 
     passed = 0
     for case in samples:
-        result = judge_case(spec, cwd / "a.out", case, helper, timeout)
+        result = judge_case(spec, cwd / "a.out", case, judge, timeout)
         print(f"{case.name}: {verdict_text(result.verdict)}  ({result.elapsed:.2f} 秒)")
         if result.verdict == "AC":
             passed += 1

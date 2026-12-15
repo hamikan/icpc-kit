@@ -1,6 +1,7 @@
-"""data/ に置いたジャッジデータ（zip / tar.gz）を見つけ、確認・展開し、判定プログラムをビルドする。
+"""data/ に置いたジャッジデータ（zip / tar.gz）を見つけて確認・展開し、キットの判定プログラムをビルドする。
 
 data/ に置くファイルの名前は何でもよい。どの大会のデータかは、中身の sha256 で見分ける。
+ジャッジデータに入っている配布の判定プログラムは使わない。判定はキットの judges/<大会名>/<問題>.cpp で行う。
 """
 
 from __future__ import annotations
@@ -13,13 +14,12 @@ import zipfile
 from pathlib import Path, PurePosixPath
 from typing import Callable, Dict, List, Optional
 
-from .build import CHECKER_C_FLAGS, HELPER_FLAGS, c_compiler_command, compile_cpp
+from .build import HELPER_FLAGS, compile_cpp
 from .common import KitError
-from .preset import JUDGE_LABELS, Preset, ProblemSpec, Source
+from .preset import Preset, Source
 
 
 ARCHIVE_SUFFIXES = (".zip", ".tar.gz", ".tgz", ".tar")
-SOURCE_SUFFIXES = (".c", ".cc", ".cpp", ".jar")
 NOT_INPUT_SUFFIXES = (".ans", ".out", ".h", ".md", ".pdf", ".jar", ".html", ".htm", ".zip", ".c", ".cc", ".cpp", ".java")
 EXTRACTED_MARKER = ".sha256"
 DIGEST_CACHE = ".archives.json"
@@ -43,17 +43,18 @@ def cases_dir(root: Path, preset: Preset, problem: str) -> Path:
     return cases_dirs(root, preset, problem)[0]
 
 
-def program_path(root: Path, preset: Preset, problem: str) -> Path:
-    """判定プログラムのソース。最初に見つかったフォルダのものを使う。"""
-    program = preset.problems[problem].program or ""
-    for directory in cases_dirs(root, preset, problem):
-        if (directory / program).is_file():
-            return directory / program
-    return cases_dir(root, preset, problem) / program
+def judge_source(root: Path, preset: Preset, problem: str) -> Path:
+    """キットの判定プログラム（testlib 形式）のソース。"""
+    return root / "judges" / preset.name / f"{problem}.cpp"
 
 
-def helper_path(root: Path, preset: Preset, problem: str) -> Path:
-    return extract_dir(root, preset) / ".build" / problem / "judge"
+def judge_binary(root: Path, preset: Preset, problem: str) -> Path:
+    """ビルドした判定プログラム。ソースか testlib が変わると名前が変わり、必ず作り直される。"""
+    digest = hashlib.sha256()
+    for path in (judge_source(root, preset, problem), TESTLIB_DIR / "testlib.h"):
+        if path.is_file():
+            digest.update(path.read_bytes())
+    return extract_dir(root, preset) / ".build" / problem / f"judge-{digest.hexdigest()[:16]}"
 
 
 def sha256_of(path: Path) -> str:
@@ -262,10 +263,9 @@ def input_files(directory: Path, pattern: str) -> List[Path]:
 
 
 def validate_data(root: Path, preset: Preset) -> List[str]:
-    """設定と zip の中身が食い違っていないか確かめる。判定方法は設定で決め、ここでは間違い探しだけをする。"""
+    """設定とジャッジデータの中身が食い違っていないか確かめる。判定方法は設定で決め、ここでは間違い探しだけをする。"""
     errors: List[str] = []
     base = extract_dir(root, preset)
-    referenced: Dict[Path, set] = {}
 
     for problem, spec in preset.problems.items():
         directories = cases_dirs(root, preset, problem)
@@ -275,7 +275,6 @@ def validate_data(root: Path, preset: Preset) -> List[str]:
                 errors.append(f"{problem}: ジャッジデータの中に {part}/ がありません")
                 continue
             inputs += input_files(directory, spec.inputs)
-            referenced.setdefault(directory.resolve(), set())
         if not any(directory.is_dir() for directory in directories):
             continue
         if not inputs:
@@ -284,35 +283,10 @@ def validate_data(root: Path, preset: Preset) -> List[str]:
             if answer_for(input_path, spec.answer) is None:
                 errors.append(f"{problem}: {input_path.name} に対応する想定解がありません")
                 break
+        if spec.uses_program and not judge_source(root, preset, problem).is_file():
+            errors.append(f"{problem}: 判定プログラム judges/{preset.name}/{problem}.cpp がありません")
 
-        if spec.program is not None:
-            source = program_path(root, preset, problem)
-            referenced.setdefault(source.parent.resolve(), set()).add(source.name)
-            if not source.is_file():
-                errors.append(f"{problem}: 設定では「{JUDGE_LABELS[spec.judge]}」ですが、{spec.cases}/{spec.program} がありません")
-
-    # 設定のどの問題も使っていない判定プログラムがあれば、判定方法の書き漏らしを疑う。
-    for directory, programs in referenced.items():
-        unused = sorted(
-            path.name
-            for path in directory.iterdir()
-            if path.is_file()
-            and path.suffix in SOURCE_SUFFIXES
-            and path.name not in programs
-            and path.name not in preset.ignore_programs
-        )
-        if unused:
-            owners = [
-                p
-                for p in preset.problems
-                if directory in [d.resolve() for d in cases_dirs(root, preset, p)]
-                or (preset.problems[p].program and program_path(root, preset, p).parent.resolve() == directory)
-            ]
-            errors.append(
-                f"{'/'.join(owners)}: zip に判定プログラム {unused[0]} が入っていますが、設定ではどの問題にも使われていません"
-            )
-
-    # cases が「<フォルダ>/{problem}」の形なら、設定にない問題が zip にないかも確かめる。
+    # cases が「<フォルダ>/{problem}」の形なら、設定にない問題がジャッジデータにないかも確かめる。
     parents = {PurePosixPath(spec.cases).parent for spec in preset.problems.values()}
     if len(parents) == 1 and all(
         len(spec.cases.split()) == 1 and PurePosixPath(spec.cases).name == p for p, spec in preset.problems.items()
@@ -325,36 +299,28 @@ def validate_data(root: Path, preset: Preset) -> List[str]:
                 if path.is_dir() and not path.name.startswith(".") and path.name not in preset.problems
             )
             if extra:
-                errors.append(f"設定の problems にない問題が zip にあります: {' '.join(extra)}")
+                errors.append(f"設定の problems にない問題がジャッジデータにあります: {' '.join(extra)}")
     return errors
 
 
-def build_helpers(root: Path, preset: Preset, log: Callable[[str], None] = print) -> None:
+def build_judges(root: Path, preset: Preset, log: Callable[[str], None] = print) -> None:
     for problem, spec in preset.problems.items():
-        if spec.program is None:
-            continue
-        build_helper(root, preset, problem, spec, log)
+        if spec.uses_program:
+            build_judge(root, preset, problem, log)
 
 
-def build_helper(root: Path, preset: Preset, problem: str, spec: ProblemSpec, log: Callable[[str], None]) -> None:
-    source = program_path(root, preset, problem)
-    directory = source.parent
-    output = helper_path(root, preset, problem)
-    if output.is_file() and output.stat().st_mtime >= source.stat().st_mtime:
-        return
-    output.parent.mkdir(parents=True, exist_ok=True)
-    if source.suffix == ".jar":
-        # Java の判定プログラムはビルドせず、java -jar で呼ぶ小さなスクリプトを置く
-        if shutil.which("java") is None:
-            raise KitError(f"{problem} の判定プログラム（{spec.program}）を動かすには Java が必要です。Java をインストールしてください。")
-        output.write_text(f"#!/bin/sh\nexec java -jar '{source}' \"$@\"\n")
-        output.chmod(0o755)
-        return
-    log(f"{problem} の判定プログラム（{spec.program}）をビルドしています...")
-    includes = ["-I", str(directory), "-I", str(TESTLIB_DIR)]
-    if source.suffix == ".c":
-        result = compile_cpp(source, output, [*CHECKER_C_FLAGS, *includes], compiler=c_compiler_command())
-    else:
-        result = compile_cpp(source, output, [*HELPER_FLAGS, *includes])
+def build_judge(root: Path, preset: Preset, problem: str, log: Callable[[str], None] = print) -> Path:
+    source = judge_source(root, preset, problem)
+    if not source.is_file():
+        raise KitError(f"判定プログラム judges/{preset.name}/{problem}.cpp がありません")
+    output = judge_binary(root, preset, problem)
+    if output.is_file():
+        return output
+    log(f"{problem} の判定プログラムをビルドしています...")
+    if output.parent.exists():
+        shutil.rmtree(output.parent)  # 前のソースで作ったものは消す
+    output.parent.mkdir(parents=True)
+    result = compile_cpp(source, output, [*HELPER_FLAGS, "-I", str(TESTLIB_DIR)])
     if not result.ok:
         raise KitError(f"{problem} の判定プログラムをビルドできませんでした:\n{result.message}")
+    return output

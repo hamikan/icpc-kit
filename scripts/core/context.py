@@ -8,7 +8,7 @@ from typing import List, Optional
 
 from .common import KitError, kit_root
 from .contest import Record, current_problem, find_workspace, load_record
-from .data import cases_dir, cases_dirs, helper_path
+from .data import build_judge, cases_dir, cases_dirs
 from .preset import Preset, ProblemSpec, load_preset
 
 
@@ -36,10 +36,11 @@ class ProblemContext:
         return cases_dirs(self.workspace.root, self.workspace.preset, self.problem)
 
     @property
-    def helper(self) -> Optional[Path]:
-        if self.spec.program is None:
+    def judge(self) -> Optional[Path]:
+        """キットの判定プログラム（checker / interactive のとき）。ソースが変わっていればビルドし直す。"""
+        if not self.spec.uses_program:
             return None
-        return helper_path(self.workspace.root, self.workspace.preset, self.problem)
+        return build_judge(self.workspace.root, self.workspace.preset, self.problem)
 
 
 def workspace_context(cwd: Path, contest: Optional[str] = None) -> WorkspaceContext:

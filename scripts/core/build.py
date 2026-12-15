@@ -13,7 +13,6 @@ from typing import List, Optional, Sequence
 
 SOLUTION_FLAGS = ["-std=gnu++20", "-O2", "-Wall", "-Wextra", "-Wshadow", "-DLOCAL"]
 HELPER_FLAGS = ["-std=gnu++20", "-O2"]
-CHECKER_C_FLAGS = ["-O2"]
 # macOS はスタックが 8MB しかなく、本番なら通る深い再帰でも落ちるため 512MB に広げる。
 # Linux では bin/ のコマンドが ulimit -s unlimited で同じことをする。
 MAC_STACK_FLAGS = ["-Wl,-stack_size,0x20000000"]
@@ -30,13 +29,6 @@ def compiler_command() -> List[str]:
     if cxx:
         return shlex.split(cxx)
     return ["g++"]
-
-
-def c_compiler_command() -> List[str]:
-    cc = os.environ.get("CC")
-    if cc:
-        return shlex.split(cc)
-    return ["cc"]
 
 
 def stack_flags() -> List[str]:
