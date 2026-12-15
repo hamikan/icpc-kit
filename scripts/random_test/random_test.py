@@ -4,6 +4,7 @@ from __future__ import annotations
 import argparse
 import os
 import shlex
+import shutil
 import subprocess
 import sys
 from dataclasses import dataclass
@@ -17,6 +18,8 @@ BASE_COMPILE_FLAGS = [
     "-Wextra",
     "-Wshadow",
     "-DLOCAL",
+    # macOS はスタックが 8MB しかないので、深い再帰でも落ちないよう 512MB に広げる
+    *(["-Wl,-stack_size,0x20000000"] if sys.platform == "darwin" else []),
 ]
 
 SANITIZER_FLAGS = [
@@ -197,6 +200,27 @@ def require_file(path: Path) -> None:
         raise SystemExit(1)
 
 
+def kit_root() -> Path:
+    if os.environ.get("ICPC_KIT"):
+        return Path(os.environ["ICPC_KIT"])
+    return Path(__file__).resolve().parents[2]
+
+
+def create_random_test_files(random_dir: Path) -> bool:
+    """randomTest/ がまだなければテンプレートから作る。作ったときは True を返す。"""
+    if (random_dir / "gen.cpp").is_file() or (random_dir / "naive.cpp").is_file():
+        return False
+    template = kit_root() / "template" / "default" / "randomTest"
+    random_dir.mkdir(parents=True, exist_ok=True)
+    for name in ("gen.cpp", "naive.cpp"):
+        source = template / name
+        if source.is_file():
+            shutil.copy2(source, random_dir / name)
+        else:
+            (random_dir / name).write_text("int main() {}\n", encoding="utf-8")
+    return True
+
+
 def print_output_block(data: bytes) -> None:
     text = decode(data)
     if text:
@@ -224,6 +248,10 @@ def run_random_tests(count: int, save: bool, timeout: float = DEFAULT_TIMEOUT_SE
     rt_dir = random_dir / ".rt"
 
     require_file(main_cpp)
+    if create_random_test_files(random_dir):
+        print("randomTest/gen.cpp（入力の生成）と randomTest/naive.cpp（愚直解）を作りました。")
+        print("中身を書いてから、もう一度 rt を実行してください。")
+        return 1
     require_file(gen_cpp)
     require_file(naive_cpp)
 

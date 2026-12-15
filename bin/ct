@@ -1,0 +1,13 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+if [ -n "${ICPC_KIT:-}" ]; then
+  ROOT="$ICPC_KIT"
+else
+  ROOT="$(CDPATH= cd -P "$(dirname "$0")/.." && pwd)"
+fi
+
+# 本番の環境に合わせてスタックを広げる（Linux 用。macOS ではコンパイル時に広げる）
+ulimit -s unlimited 2>/dev/null || true
+
+exec python3 -u "$ROOT/scripts/contest/contest.py" "$@"
