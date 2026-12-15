@@ -4,11 +4,11 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Optional
+from typing import List, Optional
 
 from .common import KitError, kit_root
 from .contest import Record, current_problem, find_workspace, load_record
-from .data import cases_dir, helper_path
+from .data import cases_dir, cases_dirs, helper_path
 from .preset import Preset, ProblemSpec, load_preset
 
 
@@ -30,6 +30,10 @@ class ProblemContext:
     @property
     def data_dir(self) -> Path:
         return cases_dir(self.workspace.root, self.workspace.preset, self.problem)
+
+    @property
+    def data_dirs(self) -> List[Path]:
+        return cases_dirs(self.workspace.root, self.workspace.preset, self.problem)
 
     @property
     def helper(self) -> Optional[Path]:

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import configparser
+import re
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import Dict, List, Optional, Tuple
@@ -42,8 +43,17 @@ class ProblemSpec:
     ac_exit_code: int
     checker_args: Tuple[str, ...]
     checker_stdin: bool  # True なら解答の出力をチェッカーの標準入力に流す
+    checker_accept: str  # 空でなければ、判定プログラムの出力がこの正規表現に当てはまるときだけ AC（終了コードは見ない）
     cases: str  # テストケースが入っているフォルダ（展開先からの相対パス）
     inputs: str  # 入力ファイルの glob パターン
+    answer: str  # 想定解のファイル名の付け方（空なら .ans / .out を探す）
+
+
+@dataclass(frozen=True)
+class Source:
+    archive: str  # data/ に置くときのおすすめの名前（実際は sha256 で見分ける）
+    url: str
+    sha256: str
 
 
 @dataclass(frozen=True)
@@ -52,12 +62,23 @@ class Preset:
     title: str
     directory: str
     minutes: int
-    archive: str  # data/ に置くときのおすすめの名前（実際は sha256 で見分ける）
-    url: str
-    sha256: str
+    sources: Tuple[Source, ...]  # ジャッジデータ（追加配布があれば複数）
     statement: str
     note: str
     problems: Dict[str, ProblemSpec]
+    ignore_programs: Tuple[str, ...] = ()  # zip に入っているが、どの問題でも使わない判定プログラム
+
+    @property
+    def archive(self) -> str:
+        return self.sources[0].archive if self.sources else ""
+
+    @property
+    def url(self) -> str:
+        return self.sources[0].url if self.sources else ""
+
+    @property
+    def sha256(self) -> str:
+        return self.sources[0].sha256 if self.sources else ""
 
 
 def presets_dir(root: Path) -> Path:
@@ -164,14 +185,23 @@ def load_preset(root: Path, name: str) -> Preset:
 
         checker_args = tuple(_get(section, "checker_args", DEFAULT_CHECKER_ARGS).split())
         for token in checker_args:
-            if token not in CHECKER_ARG_TOKENS:
-                raise KitError(f"{label}: checker_args の {token} は使えません（{' '.join(CHECKER_ARG_TOKENS)}）")
+            if token.startswith("{") and token not in CHECKER_ARG_TOKENS:
+                raise KitError(f"{label}: checker_args の {token} は使えません（{' '.join(CHECKER_ARG_TOKENS)}、またはそのまま渡す文字列）")
         checker_stdin = _get(section, "checker_stdin", "").strip()
         if checker_stdin not in ("", "out"):
             raise KitError(f"{label}: checker_stdin に書けるのは out だけです")
+        checker_accept = value("checker_accept", "")
+        if checker_accept:
+            try:
+                re.compile(checker_accept)
+            except re.error as exc:
+                raise KitError(f"{label}: checker_accept の正規表現が正しくありません: {exc}") from exc
 
-        cases = _relative_path(value("cases", DEFAULT_CASES).replace("{problem}", problem), "cases", label)
+        cases = value("cases", DEFAULT_CASES).replace("{problem}", problem)
+        for part in cases.split():
+            _relative_path(part, "cases", label)
         inputs = value("inputs", DEFAULT_INPUTS).replace("{problem}", problem)
+        answer = value("answer", "").replace("{problem}", problem)
 
         problems[problem] = ProblemSpec(
             name=problem,
@@ -184,25 +214,43 @@ def load_preset(root: Path, name: str) -> Preset:
             ac_exit_code=ac_exit_code,
             checker_args=checker_args,
             checker_stdin=checker_stdin == "out",
+            checker_accept=checker_accept,
             cases=cases,
             inputs=inputs,
+            answer=answer,
         )
 
     minutes = _number(contest.get("minutes", str(DEFAULT_MINUTES)), "minutes", where, int)
     if minutes <= 0:
         raise KitError(f"{where}: minutes は正の数にしてください")
 
+    # 追加配布のデータがある大会は、archive / url / sha256 を同じ順に空白区切りで並べる
+    archives = contest.get("archive", "").split()
+    urls = contest.get("url", "").split()
+    digests = contest.get("sha256", "").lower().split()
+    count = max(len(archives), len(urls), len(digests))
+    for key, values in (("archive", archives), ("url", urls), ("sha256", digests)):
+        if values and len(values) != count:
+            raise KitError(f"{where}: archive / url / sha256 の数をそろえてください")
+    sources = tuple(
+        Source(
+            archive=archives[i] if archives else "",
+            url=urls[i] if urls else "",
+            sha256=digests[i] if digests else "",
+        )
+        for i in range(count)
+    )
+
     return Preset(
         name=name,
         title=contest.get("title", name).strip(),
         directory=directory,
         minutes=minutes,
-        archive=contest.get("archive", "").strip(),
-        url=contest.get("url", "").strip(),
-        sha256=contest.get("sha256", "").strip().lower(),
+        sources=sources,
         statement=contest.get("statement", "").strip(),
         note=contest.get("note", "").strip(),
         problems=problems,
+        ignore_programs=tuple(contest.get("ignore_programs", "").split()),
     )
 
 

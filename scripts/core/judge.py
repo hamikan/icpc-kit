@@ -98,6 +98,7 @@ def judge_case(
             spec.ac_exit_code,
             spec.checker_args,
             spec.checker_stdin,
+            spec.checker_accept,
         )
         return CaseResult(case, "AC" if ok else "WA", run.elapsed, "" if ok else message, run.output)
 
@@ -129,11 +130,22 @@ def judge_all(
     return JudgeResult("AC", None, len(cases), len(cases), max_elapsed)
 
 
-def collect_cases(directory: Path, pattern: str = "*.in") -> List[Case]:
+def collect_cases(directory: Path, pattern: str = "*.in", answer_template: str = "") -> List[Case]:
     cases: List[Case] = []
     for input_path in input_files(directory, pattern):
-        answer = answer_for(input_path)
+        answer = answer_for(input_path, answer_template)
         if answer is not None:
             name = input_path.stem if input_path.suffix == ".in" else input_path.name
             cases.append(Case(name, input_path, answer))
+    return cases
+
+
+def collect_cases_in(directories: List[Path], pattern: str = "*.in", answer_template: str = "") -> List[Case]:
+    """複数のフォルダからケースを集める。フォルダが複数なら、名前の前にフォルダ名を付けて区別する。"""
+    if len(directories) == 1:
+        return collect_cases(directories[0], pattern, answer_template)
+    cases: List[Case] = []
+    for directory in directories:
+        for case in collect_cases(directory, pattern, answer_template):
+            cases.append(Case(f"{directory.name}/{case.name}", case.input_path, case.answer_path))
     return cases

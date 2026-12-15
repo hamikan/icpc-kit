@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -151,17 +152,20 @@ def run_checker(
     ac_exit_code: int,
     args: Sequence[str] = ("{in}", "{out}", "{ans}"),
     output_to_stdin: bool = False,
+    accept_pattern: str = "",
 ) -> "tuple[bool, str]":
     """判定プログラムを呼ぶ。引数の並びと、出力を標準入力で渡すかどうかは大会ごとに違うので設定で決める。
 
     testlib 形式      : checker {in} {out} {ans}                 （AC は 0）
     DOMjudge 形式     : checker {in} {ans} {feedback} < 出力      （AC は 42）
+    accept_pattern があれば、終了コードではなく出力がこの正規表現に当てはまるかで判定する
+    （古い JAG の Java の判定プログラムは、結果にかかわらず 0 で終わり、結果を画面に出すため）。
     """
     with tempfile.TemporaryDirectory() as feedback:
         output_path = Path(feedback) / "program.out"
         output_path.write_bytes(output)
         values = {"{in}": str(input_path), "{out}": str(output_path), "{ans}": str(answer_path), "{feedback}": feedback}
-        command = [str(checker), *(values[token] for token in args)]
+        command = [str(checker), *(values.get(token, token) for token in args)]
         with output_path.open("rb") as stdin:
             result = subprocess.run(
                 command,
@@ -173,6 +177,8 @@ def run_checker(
         judge_message = Path(feedback) / "judgemessage.txt"
         if judge_message.is_file():
             message = (message + "\n" + judge_message.read_text(errors="replace")).strip()
+    if accept_pattern:
+        return re.search(accept_pattern, message) is not None, message
     return result.returncode == ac_exit_code, message
 
 
