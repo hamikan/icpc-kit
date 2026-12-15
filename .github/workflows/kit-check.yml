@@ -5,7 +5,8 @@ on:
   pull_request:
 
 jobs:
-  kit-check:
+  test:
+    name: kit-check (${{ matrix.os }})
     strategy:
       fail-fast: false
       matrix:
@@ -22,3 +23,12 @@ jobs:
 
       - name: Run kit checks
         run: env PYTHONDONTWRITEBYTECODE=1 python3 scripts/kit_check/kit_check.py
+
+  # main の保護ルールは「kit-check」という名前の結果を待つので、両方の OS の結果をここでまとめる
+  kit-check:
+    needs: test
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Both OS passed
+        run: test "${{ needs.test.result }}" = success
