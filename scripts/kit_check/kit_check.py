@@ -872,7 +872,7 @@ class KitFlowTests(unittest.TestCase):
 
         self.assertIn("A: WA  ケース 001", wa.stdout)
         self.assertIn("A: AC", ac.stdout)
-        self.assertIn("1完 ペナルティ 50", ac.stdout)
+        self.assertIn("1完 50分（AC までの時間 30 ＋ ペナルティ 20）", ac.stdout)
 
     def test_compile_error_is_not_penalized_and_shows_message(self) -> None:
         start = self.start_contest()
@@ -883,7 +883,7 @@ class KitFlowTests(unittest.TestCase):
 
         self.assertIn("error", ce.stdout)
         self.assertIn("A: CE", ce.stdout)
-        self.assertIn("1完 ペナルティ 7", ac.stdout)
+        self.assertIn("1完 7分（AC までの時間 7 ＋ ペナルティ 0）", ac.stdout)
 
     def test_float_checker_and_interactive_judges(self) -> None:
         start = self.start_contest()
@@ -913,9 +913,32 @@ class KitFlowTests(unittest.TestCase):
         self.assertIn("B: AC", float_ok.stdout)
         self.assertIn("C: AC", checker_ok.stdout, checker_ok.stdout + checker_ok.stderr)
         self.assertIn("C: WA", checker_ng.stdout)
-        self.assertIn("sum is 2", checker_ng.stdout)
         self.assertIn("D: AC", interactive_ok.stdout)
         self.assertIn("D: WA", interactive_ng.stdout)
+
+    def test_submission_hides_judge_reason_but_single_case_shows_it(self) -> None:
+        """判定プログラムが書く WA の理由は答えのヒントになるので、提出では出さず st -c でだけ出す。"""
+        at = self.start_contest() + timedelta(minutes=5)
+        checker_dir = self.solve("C", cpp("#include <cstdio>\nint main(){ std::printf(\"1 1\\n\"); }"))
+        interactive_dir = self.solve(
+            "D", cpp("#include <iostream>\nint main(){ long long x; std::cin >> x; std::cout << x << std::endl; }")
+        )
+
+        checker_submit = self.run_kit("st", cwd=checker_dir, at=at)
+        checker_single = self.run_kit("st", "-c", "001", cwd=checker_dir, at=at)
+        interactive_submit = self.run_kit("st", cwd=interactive_dir, at=at)
+        interactive_single = self.run_kit("st", "-c", "001", cwd=interactive_dir, at=at)
+
+        self.assertIn("C: WA  ケース 001", checker_submit.stdout, checker_submit.stdout + checker_submit.stderr)
+        self.assertNotIn("sum is", checker_submit.stdout)
+        self.assertIn("詳しく見る: st -c 001", checker_submit.stdout)
+        self.assertIn("sum is 2", checker_single.stdout, checker_single.stdout + checker_single.stderr)
+        self.assertIn("D: WA  ケース 001", interactive_submit.stdout, interactive_submit.stdout + interactive_submit.stderr)
+        self.assertNotIn("expected 6", interactive_submit.stdout)
+        self.assertIn("expected 6", interactive_single.stdout, interactive_single.stdout + interactive_single.stderr)
+        # st -c は提出として記録しない
+        record = json.loads((self.workspace / ".contest" / "record.json").read_text(encoding="utf-8"))
+        self.assertEqual([s["problem"] for s in record["submissions"]], ["C", "D"])
 
     def test_sample_test_shows_expected_output_and_survives_deep_recursion(self) -> None:
         self.start_contest()
@@ -939,7 +962,7 @@ class KitFlowTests(unittest.TestCase):
         board = self.run_kit("ct", cwd=self.workspace, at=start + timedelta(hours=2, minutes=6))
 
         self.assertIn("コンテスト後の提出", result.stdout)
-        self.assertIn("0完 ペナルティ 0", result.stdout)
+        self.assertIn("0完 0分（AC までの時間 0 ＋ ペナルティ 0）", result.stdout)
         self.assertIn("(AC 2:05)", board.stdout)
 
     def test_restart_archives_previous_attempt(self) -> None:
@@ -958,7 +981,7 @@ class KitFlowTests(unittest.TestCase):
         self.assertEqual(len(archived), 1)
         self.assertEqual((archived[0] / "A" / "main.cpp").read_text(encoding="utf-8"), SUM_SOLUTION)
         self.assertNotEqual((self.workspace / "A" / "main.cpp").read_text(encoding="utf-8"), SUM_SOLUTION)
-        self.assertIn("2回目", board.stdout)
+        self.assertNotIn("回目", board.stdout)
         self.assertIn("前回", board.stdout)
         self.assertIn("AC 0:12", board.stdout)
 
@@ -992,7 +1015,7 @@ class KitFlowTests(unittest.TestCase):
         self.assertIn("main.cpp を書いた問題だけです: なし", restarted.stdout)
         (archived,) = (self.root / "archive" / "demo").iterdir()
         self.assertEqual([path.name for path in archived.iterdir()], [".contest"])
-        self.assertIn("2回目", board.stdout)
+        self.assertIn("前回", board.stdout)
 
     def test_ct_inside_archived_attempt_counts_only_earlier_attempts(self) -> None:
         first = self.start_contest()
@@ -1012,16 +1035,19 @@ class KitFlowTests(unittest.TestCase):
         latest_board = self.run_kit("ct", cwd=self.workspace, at=now)
 
         self.assertEqual(oldest_board.returncode, 0, oldest_board.stdout + oldest_board.stderr)
-        self.assertIn("1回目", oldest_board.stdout)
+        self.assertNotIn("回目", oldest_board.stdout)
         self.assertNotIn("前回", oldest_board.stdout)
-        self.assertIn("AC 0:12", oldest_board.stdout)
+        # 最初の回は比べる相手がいないので、「今回」の見出しも付けない
+        self.assertNotIn("今回", oldest_board.stdout)
+        self.assertIn("\nA  AC 0:12\n", oldest_board.stdout)
+        self.assertIn("\n1完 12分（AC までの時間 12 ＋ ペナルティ 0）", oldest_board.stdout)
         self.assertNotIn("AC 0:20", oldest_board.stdout)
 
-        self.assertIn("2回目", middle_board.stdout)
         self.assertIn(f"前回（{first:%m/%d}）", middle_board.stdout)
         self.assertIn("A     AC 0:20  AC 0:12", middle_board.stdout)
+        self.assertIn("今回  1完 20分（AC までの時間 20 ＋ ペナルティ 0）", middle_board.stdout)
+        self.assertIn("前回  1完 12分（AC までの時間 12 ＋ ペナルティ 0）", middle_board.stdout)
 
-        self.assertIn("3回目", latest_board.stdout)
         self.assertIn(f"前回（{second:%m/%d}）", latest_board.stdout)
         self.assertIn("AC 0:20", latest_board.stdout)
         self.assertNotIn("AC 0:12", latest_board.stdout)
