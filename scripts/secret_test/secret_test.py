@@ -88,8 +88,8 @@ def secret_test(case_name: str, timeout_override: float) -> int:
         line += f"  ケース {result.failed.case.name}"
     line += f"  (最大 {result.max_elapsed:.2f} 秒 / 制限 {fmt_seconds(timeout)} 秒)"
     print(line)
-    if result.failed is not None and result.failed.message:
-        print(f"  {result.failed.message[:300]}")
+    # 判定プログラムが書く WA の理由（「〜する順があります」など）は答えのヒントになる。
+    # 本番では返ってこないので、提出では出さず、自分から見に行く st -c のときだけ出す。
     if result.failed is not None:
         print(f"  詳しく見る: st -c {result.failed.case.name}")
     if submission.after:

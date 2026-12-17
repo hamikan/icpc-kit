@@ -18,7 +18,7 @@ from core.scoreboard import render  # noqa: E402
 
 def build_board(context: WorkspaceContext) -> str:
     record = load_record(context.workspace)
-    # 見ている回より前に始めた回だけを数える（archive の中の古い回で ct したときも、何回目と前回がずれないように）
+    # 見ている回より前に始めた回だけを見る（archive の中の古い回で ct したときも、前回がずれないように）
     previous = [past for past in archived_records(context.root, record.contest) if past.start < record.start]
     return render(
         context.preset.title,
@@ -26,7 +26,6 @@ def build_board(context: WorkspaceContext) -> str:
         list(context.preset.problems),
         now(),
         previous[-1] if previous else None,
-        len(previous) + 1,
     )
 
 
